@@ -1,0 +1,51 @@
+# 09　决策记录与官方资料
+
+[入口](README.md) · 初版制定于 2026-12-15。这个文件说明哪些是产品决定，哪些是平台事实。资料只供开发查阅，安装后的应用无需访问这些地址。
+
+## 1. 有取舍的决策
+
+| 编号 | 建议基线 | 收益与代价 | 何时重新讨论 |
+|---|---|---|---|
+| D01 | 运行时零网络权限，系统选择器手动交换 | 飞行模式可用，设备丢失不能从服务端恢复 | 明确需要跨设备同步时重新定义冲突和隐私模型 |
+| D02 | minSdk 26、单模块、手动构造注入 | 初期维护简单，老于 Android 8.0 的设备暂不支持 | 目标手机低于 26，或编译与多人协作需要拆模块 |
+| D03 | Room 管 SQLite，图片为不可变私有文件 | 事务可靠、图片可去重，需要处理文件与库间中断 | 引入视频、动图或要求保留无损原片 |
+| D04 | 输入时独立草稿，完成才改原文 | 放弃编辑安全，需维护并发版号和草稿入口 | 需要版本历史、实时协作或富文本时设计新模型 |
+| D05 | 一本书是快照 | 书能独立于原文长期存在，删除日记后仍有书中副本 | 用户需要跟随原文更新或删除所有关联副本 |
+| D06 | 备份 v1 为未加密 ZIP，恢复只入空库 | 格式易验证，拿到文件即可阅读，已有资料不能合并 | 若隐私威胁包括他人获取导出文件，应在发布前优先调整加密范围 |
+| D07 | V1 无额外数据库加密和独立应用锁 | 避免在没确定恢复方式时因密钥丢失导致全库不可读。设备被解锁后内容可能被查看 | 使用者需要隐私保险箱时，先定义口令、忘记口令、换机、附件与缩略图保护，再落技术方案 |
+| D08 | 回收站手动永久删除，长文按实际字形分页 | 避免自动过期和换屏丢位置，容量需提醒，分页需真机测试 | 引入保留周期、分卷、整书打印或电子出版格式 |
+| D09 | 先做一种装帧和真实翻页 | 较早验证本产品最不确定的交互。暂不承诺同时落地三套 UI | 通过 T03，再选主风格、纸纹与资源许可方案 |
+| D10 | 首版采用参考稿 01「山信」的布局、色板、字体层级与品牌区布局，品牌文字为「素记」；先做浅色主题与系统字体 | 视觉方向提前定稿，避免三套皮肤拖慢功能开发；系统字体细节随设备变化，暂不支持换肤与深色模式 | 需要换肤、深色或像素级字体一致时；T03 仍负责翻页手感验证 |
+| D11 | 应用名称与首页品牌字统一为「素记」；首页不使用参考稿的朱砂印「记」 | 桌面、系统与应用内品牌一致；减少两个名称并存的歧义 | 需要品牌副标、印章元素或换肤时，再单独设计 |
+
+D11 由用户于 2026-12-16 确认：应用名与首页品牌字统一为「素记」，首页不再显示朱砂印「记」。
+
+D09 原约定“通过 T03，再选主风格”，已由用户于 2026-12-16 提前以 D10 落实；T03 的翻页可行性验证不变。视觉规则见 [10 视觉风格基线](10-style.md)，T01 验证记录见 [11 验证记录](11-verification.md)。
+
+## 2. 变更必须联动的文件
+
+- 增加一种媒体、元数据或新文档种类，更新 01 输入约束、03 实体及迁移、04 编辑、05 快照、06 格式和旧包读取、08 回归以及 SQL、脚本、样包。
+- 修改分页算法递增 layoutVersion，清空可再生布局缓存。语义锚点定义有变化时提供迁移。单纯换行或字号变动无需重写正文。
+- 新增联网能力、外部 SDK、云端备份或系统权限前，记录数据流向、离线降级、用户控制、Manifest 变化与验收。现有需求不需要这些能力。
+- 格式编号一经发布，旧解析器和对应样包留存。增加新版写入器时建立 version → DTO → 当前模型转换，不直接把任意备份行当作当前 Room 表插入。
+- 记录变更建议用“日期、动机、决定、影响的用户数据、迁移计划、验证用例、负责人”。未经过真机或构建验证的参数明确标为候选。
+
+## 3. 资料索引
+
+下面是官方文档定位，版本目录固定的是候选组合。平台文档中的最新示例可能随时间变化。构建验证要使用本项目锁定版本。
+
+| 主题 | 官方资料 | 用途 |
+|---|---|---|
+| 架构 | [Android 推荐架构](https://developer.android.com/topic/architecture/recommendations) · [DataStore](https://developer.android.com/topic/libraries/architecture/datastore) | UI 状态、仓库和小型偏好 |
+| 构建 | [AGP 8.13 兼容表](https://developer.android.com/build/releases/agp-8-13-0-release-notes) · [KSP 2.3.4](https://github.com/google/ksp/releases/tag/2.3.4) | JDK、Gradle、SDK 与代码生成插件 |
+| Compose | [BOM 机制](https://developer.android.com/develop/ui/compose/bom) · [2025.12.00 基线](https://developer.android.com/blog/posts/whats-new-in-the-jetpack-compose-december-release) | BOM 管理范围，Compose 插件与 Kotlin 同版 |
+| AndroidX | [Activity](https://developer.android.com/jetpack/androidx/releases/activity) · [Lifecycle](https://developer.android.com/jetpack/androidx/releases/lifecycle) · [Navigation](https://developer.android.com/jetpack/androidx/releases/navigation) | 非 BOM 组件单独锁定 |
+| Room | [版本与 KSP](https://developer.android.com/jetpack/androidx/releases/room) · [迁移测试](https://developer.android.com/reference/kotlin/androidx/room/testing/MigrationTestHelper) | 实体、schema 和迁移验证 |
+| SQLite | [外键规则与父键索引](https://www.sqlite.org/foreignkeys.html) | 级联、限制和复合外键 |
+| 输入与排版 | [状态文本输入](https://developer.android.com/develop/ui/compose/text/user-input) · [TextMeasurer](https://developer.android.com/reference/kotlin/androidx/compose/ui/text/TextMeasurer) · [TextLayoutResult](https://developer.android.com/reference/kotlin/androidx/compose/ui/text/TextLayoutResult) | 中文组合输入、行末偏移和重排 |
+| 文件 | [系统照片选择器](https://developer.android.com/training/data-storage/shared/photo-picker) · [共享文档](https://developer.android.com/training/data-storage/shared/documents-files) | 导入副本、创建外部文件和 Uri 生命周期 |
+| 隐私 | [系统备份规则及设备迁移差异](https://developer.android.com/identity/data/autobackup) · [最少权限](https://developer.android.com/privacy-and-security/minimize-permission-requests) | 备份域、不同系统版本与权限边界 |
+
+## 4. 本次交付的验证范围
+
+数据库与备份参考材料仍由 Python 自检覆盖五组 PASS。T01（2026-12-16）已完成 Android 工程首次构建、依赖锁定、无网络权限的 Release 清单检查，并在 API 26/36 模拟器上启动空首页；命令、结果与未覆盖项见 [11 验证记录](11-verification.md)。Room 实际生成表留待 T02；系统迁移、IME、图片、渲染性能、真实翻页与设备级恢复仍列为后续任务。

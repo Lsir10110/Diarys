@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">素记</string>
+
+    <string name="brand_wordmark">素记</string>
+
+    <string name="home_empty_title">还没有日记</string>
+    <string name="home_empty_caption">所有内容只保存在这台手机上</string>
+    <string name="weekday_chars">一二三四五六日</string>
+    <string name="home_empty_create">写第一篇</string>
+    <string name="home_empty_restore">从备份恢复</string>
+    <string name="home_date_month">%1$d 月 · 周%2$s</string>
+    <string name="home_date_year">%1$d 年</string>
+    <string name="home_pending_message">该功能将在后续任务中提供</string>
+</resources>
