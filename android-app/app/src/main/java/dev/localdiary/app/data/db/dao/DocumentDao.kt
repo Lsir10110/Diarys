@@ -126,4 +126,22 @@ interface DocumentDao {
         now: Long,
         rev: Long,
     ): Int
+
+    @Query(
+        """
+        UPDATE document SET diary_date=:date, minute=:minute, zone_id=:zone, title=:title,
+         body=:body, updated_ms=:now, revision=revision+1
+        WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND revision=:rev
+        """,
+    )
+    suspend fun updateEntryContent(
+        id: String,
+        date: String,
+        minute: Int,
+        zone: String,
+        title: String,
+        body: String,
+        now: Long,
+        rev: Long,
+    ): Int
 }

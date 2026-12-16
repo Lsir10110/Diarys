@@ -5,6 +5,8 @@ import androidx.room.Room
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.SystemClockProvider
 import dev.localdiary.app.data.db.DiaryDb
+import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.data.repo.RoomDiaryRepository
 
 /**
  * Manually constructed dependency graph. It stays process-wide and is created
@@ -20,4 +22,9 @@ class AppContainer(
         DiaryDb::class.java,
         DiaryDb.NAME,
     ).build()
+
+    val diaryRepository: DiaryRepository = RoomDiaryRepository(
+        database = database,
+        clockProvider = clockProvider,
+    )
 }

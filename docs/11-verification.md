@@ -226,3 +226,46 @@ Gradle 的依赖缓存按仓库 URL 关联。本项目通过镜像 init 脚本�
 3. 真机性能数据来自 15:04 构建并签名的测试包；之后源码只做了两处 lint 清理（`LocalResources` 读取与参数顺序），不改变行为。最终源码重新构建、单测与 lint 通过。
 4. 试验入口只应在 T03 使用；T15 接入正式阅读器时应移除或隐藏该入口，并在正式发布前复核 [08](08-qa.md) 的生产入口检查项。
 5. 120 Hz 真机结果不能替代 T15 的正式分页/图片缓存/系统轨迹性能验证；正式阅读器仍需补测低端机、长书、多图与切后台恢复。
+
+## T04 时间线、详情与手动保存编辑（2026-12-16）
+
+范围：T04 实现标题（可空，≤80 字符）、正文（≤50000 字符）、日期/时间编辑与保存，时间线按「年 月手记」分组并分页、详情页与编辑页、未保存返回确认、保存后重启持久化；草稿/防抖/恢复按 D13 留待 T05，图片、删除、搜索等留待后续任务。
+
+### JVM 单元测试（20/20）
+
+| 测试类 | 用例数 | 覆盖 |
+|---|---:|---|
+| `ClockProviderTest` | 1 | 可注入时间源 |
+| `TurnRulesTest` | 10 | 翻页阈值、速度、方向锁、边界、tap zone（T03 回归） |
+| `DiaryDatesTest` | 4 | `LocalDate`/`LocalTime`/`LocalDateTime` 解析与非法输入拒绝 |
+| `EntryRulesTest` | 5 | 标题可空与 80 字上限、正文 1..50000、首尾空白去除、全角空格 |
+| 合计 | 20 | `:app:testDebugUnitTest` BUILD SUCCESSFUL |
+
+### 仪器测试（16 tests，三台模拟器）
+
+| 设备 | Android | 结果 |
+|---|---|---|
+| emulator-5554（`sdk_gphone64_x86_64`） | 16 (API 36) | 16 tests, 0 failures |
+| emulator-5558（`diary_api31`） | 12 (API 31) | 16 tests, 0 failures |
+| emulator-5556（`diary_api26`） | 8.0.0 (API 26) | 16 tests, 0 failures |
+
+用例：`EmptyHomeTest`（1）、`DiarySchemaBaselineTest`（3）、`DiaryDaoBaselineTest`（7，T02 基线回归）、`RoomDiaryRepositoryTest`（5：创建/更新 revision 守卫、删除清空、分页、查询、边界）。`EmptyHomeTest` 在启动 Activity 前删除测试用 `diary.db`，保证手工测试数据不污染空态断言。
+
+### 手动验证（API 36 模拟器，debug 包）
+
+- 清空应用数据 → 空首页 → 写第一篇 → 标题 `T04Test`、正文 `HelloDiary` → 保存 → 详情；返回列表；`force-stop` 后重启，条目仍在（`.work/t04_home.png`、`t04_editor.png`、`t04_filled.png`、`t04_detail.png`、`t04_list.png`、`t04_relaunch.png`）。
+- 详情 → 编辑 → 日期由 `2026-12-16` 改为 `2028-02-29`、时间由 `16:06` 改为 `08:05` → 保存 → 详情标题栏显示 `2 月 29 日`、列表显示 `2028 年 2 月手记` 与 `29`、时间 `08:05`；`force-stop` 重启后仍保持（`.work/t04_edit2.png`、`t04_detail2.png`、`t04_relaunch2.png`）。
+- 发现并修复：列表日期列原 35dp 且带 10dp end padding，两位数日期被裁成一位；移除 end padding 后恢复正常。
+
+### 边界与未覆盖
+
+- T04 覆盖了 A04/A05 的 T04 范围：可空标题、首尾空白、全角空格、80/50000 上限、空正文拦截、保存/返回确认、日期时间调整、跨月跨年闰日（2028-02-29）与重启持久化；保存使用 `revision` CAS，编辑与删除竞态不会被覆盖。
+- 未覆盖（按计划留给后续任务，不得用本记录代替）：T05 自动草稿/防抖/草稿恢复；T07 长正文真实滚动与软键盘 Insets/光标；T08 图片；T11 回收站；T12 搜索；未接系统返回键手势之外的悬浮窗控件与无障碍语义完整验证；未在真机执行 T04（T03 真机数据不替代 T04）。
+- 手动验证仅在本机模拟器、测试标题/正文、debug 构建，不能替代正式候选版本的设备矩阵与真实用户数据测试。
+
+### 构建与静态检查
+
+- `:app:lintDebug`：0 errors，8 warnings（均为 T01 既有项：6 × `NewerVersionAvailable`、`ObsoleteSdkInt`、`UnusedResources` paper_grain.jpg）；T04 新增的 `ModifierParameter` 与未使用字符串警告已清零。
+- `:app:assembleDebug`：14,221,214 字节；`:app:assembleRelease`（未签名）：9,778,899 字节；`:app:testDebugUnitTest` 通过。
+- 最终签名顺序清理后重跑 `:app:connectedDebugAndroidTest`：三台模拟器各 16 tests、0 failures，BUILD SUCCESSFUL（日志 `.work/gradle-connected-t04-all-final.log`）。
+- docs 自检由 `python docs/tools/check.py` 输出 5/5 PASS。

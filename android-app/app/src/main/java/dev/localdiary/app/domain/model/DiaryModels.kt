@@ -1,0 +1,72 @@
+package dev.localdiary.app.domain.model
+
+import java.time.LocalDate
+
+/** A formal, non-deleted text entry as shown by the timeline and detail screens. */
+data class Entry(
+    val id: String,
+    val diaryDate: LocalDate,
+    val minute: Int,
+    val zoneId: String,
+    val title: String,
+    val body: String,
+    val mood: String?,
+    val place: String?,
+    val favorite: Boolean,
+    val createdMs: Long,
+    val updatedMs: Long,
+    val revision: Long,
+)
+
+/** Lightweight projection for the timeline. */
+data class EntrySummary(
+    val id: String,
+    val diaryDate: LocalDate,
+    val minute: Int,
+    val title: String,
+    val preview: String,
+    val mood: String?,
+    val favorite: Boolean,
+    val thumb: String?,
+)
+
+/** Stable cursor for diaryDate/minute/id descending pagination. */
+data class TimelineCursor(
+    val diaryDate: LocalDate,
+    val minute: Int,
+    val id: String,
+)
+
+/** Validated, normalized input that can be inserted or used to update an entry. */
+data class EntryDraftInput(
+    val title: String,
+    val body: String,
+    val diaryDate: LocalDate,
+    val minute: Int,
+    val zoneId: String,
+)
+
+enum class EntryField {
+    TITLE,
+    BODY,
+    CONTENT,
+}
+
+sealed interface EntryValidationError {
+    data class TooLong(val field: EntryField, val max: Int) : EntryValidationError
+    data class InvalidCharacters(val field: EntryField) : EntryValidationError
+    data object Empty : EntryValidationError
+}
+
+sealed interface EntryValidationResult {
+    data class Valid(val draft: EntryDraftInput) : EntryValidationResult
+    data class Invalid(val error: EntryValidationError) : EntryValidationResult
+}
+
+sealed interface SaveEntryResult {
+    data class Success(val entryId: String, val revision: Long) : SaveEntryResult
+    data class Invalid(val error: EntryValidationError) : SaveEntryResult
+    data object StaleRevision : SaveEntryResult
+    data object NotFound : SaveEntryResult
+    data class Failure(val cause: Throwable) : SaveEntryResult
+}
