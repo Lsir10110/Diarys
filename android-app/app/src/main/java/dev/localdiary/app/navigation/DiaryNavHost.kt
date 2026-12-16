@@ -9,6 +9,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.localdiary.app.AppContainer
 import dev.localdiary.app.feature.detail.DetailRoute
+import dev.localdiary.app.feature.drafts.DraftsRoute
 import dev.localdiary.app.feature.editor.EditorRoute
 import dev.localdiary.app.feature.reader.TurnLabScreen
 import dev.localdiary.app.feature.timeline.TimelineRoute
@@ -30,7 +31,18 @@ fun DiaryNavHost(
                 clockProvider = container.clockProvider,
                 onOpenEntry = { entryId -> navController.navigate(Routes.detail(entryId)) },
                 onWrite = { navController.navigate(Routes.editor()) },
+                onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
+            )
+        }
+        composable(Routes.DRAFTS) {
+            DraftsRoute(
+                repository = container.diaryRepository,
+                clockProvider = container.clockProvider,
+                onBack = { navController.popBackStack() },
+                onOpenDraft = { draftId ->
+                    navController.navigate(Routes.editor(draftId = draftId))
+                },
             )
         }
         composable(
@@ -63,6 +75,11 @@ fun DiaryNavHost(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("draftId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
                 navArgument("date") {
                     type = NavType.StringType
                     nullable = true
@@ -71,13 +88,18 @@ fun DiaryNavHost(
             ),
         ) { backStackEntry ->
             val entryId = backStackEntry.arguments?.getString("entryId")?.takeIf { it.isNotBlank() }
+            val draftId = backStackEntry.arguments?.getString("draftId")?.takeIf { it.isNotBlank() }
             val date = backStackEntry.arguments?.getString("date")?.takeIf { it.isNotBlank() }
             EditorRoute(
                 repository = container.diaryRepository,
                 clockProvider = container.clockProvider,
                 entryId = entryId,
+                draftId = draftId,
                 initialDate = date,
                 onBack = { navController.popBackStack() },
+                onOpenEntry = { originalId ->
+                    navController.navigate(Routes.detail(originalId))
+                },
                 onSaved = { savedId ->
                     navController.navigate(Routes.detail(savedId)) {
                         popUpTo(Routes.HOME)

@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,16 +41,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.localdiary.app.R
@@ -58,23 +64,30 @@ import dev.localdiary.app.ui.components.DiaryTopBar
 import dev.localdiary.app.ui.theme.Ink
 import dev.localdiary.app.ui.theme.InkRadius
 import dev.localdiary.app.ui.theme.InkType
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun EditorRoute(
     repository: DiaryRepository,
     clockProvider: ClockProvider,
     entryId: String?,
+    draftId: String?,
     initialDate: String?,
     onBack: () -> Unit,
     onSaved: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenEntry: (String) -> Unit = {},
 ) {
     val viewModel: EditorViewModel = viewModel(
-        key = "editor-${entryId ?: "new"}-${initialDate ?: ""}",
+        key = "editor-${draftId ?: entryId ?: "new"}-${initialDate ?: ""}",
         factory = EditorViewModel.factory(
             repository = repository,
             clockProvider = clockProvider,
             entryId = entryId,
+            draftId = draftId,
             initialDate = initialDate,
         ),
     )
@@ -87,13 +100,37 @@ fun EditorRoute(
             onSaved(savedId)
         }
     }
+    LaunchedEffect(state.exitNow) {
+        if (state.exitNow) {
+            viewModel.consumeExitNow()
+            onBack()
+        }
+    }
+    LaunchedEffect(state.viewOriginalId) {
+        val originalId = state.viewOriginalId
+        if (originalId != null) {
+            viewModel.consumeViewOriginal()
+            onOpenEntry(originalId)
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onStop() }
     EditorScreen(
         state = state,
-        onTitleChange = viewModel::onTitleChange,
-        onBodyChange = viewModel::onBodyChange,
+        clockProvider = clockProvider,
+        titleState = viewModel.titleState,
+        bodyState = viewModel.bodyState,
+        titleInputTransformation = viewModel.titleInputTransformation,
+        bodyInputTransformation = viewModel.bodyInputTransformation,
         onDateChange = viewModel::onDateChange,
         onTimeChange = viewModel::onTimeChange,
-        onSave = viewModel::save,
+        onComplete = viewModel::complete,
+        onRequestExit = viewModel::requestExit,
+        onDismissExitPrompt = viewModel::dismissExitPrompt,
+        onKeepDraft = viewModel::keepDraftAndExit,
+        onDiscardAndExit = viewModel::discardAndExit,
+        onDismissConflict = viewModel::dismissConflict,
+        onSaveAsNew = viewModel::saveAsNewFromConflict,
+        onViewOriginal = viewModel::viewOriginalFromConflict,
         onBack = onBack,
         onRetry = viewModel::retryLoad,
         modifier = modifier,
@@ -103,33 +140,37 @@ fun EditorRoute(
 @Composable
 fun EditorScreen(
     state: EditorUiState,
-    onTitleChange: (String) -> Unit,
-    onBodyChange: (String) -> Unit,
+    clockProvider: ClockProvider,
+    titleState: TextFieldState,
+    bodyState: TextFieldState,
+    titleInputTransformation: InputTransformation,
+    bodyInputTransformation: InputTransformation,
     onDateChange: (String) -> Unit,
     onTimeChange: (String) -> Unit,
-    onSave: () -> Unit,
+    onComplete: () -> Unit,
+    onRequestExit: () -> Unit,
+    onDismissExitPrompt: () -> Unit,
+    onKeepDraft: () -> Unit,
+    onDiscardAndExit: () -> Unit,
+    onDismissConflict: () -> Unit,
+    onSaveAsNew: () -> Unit,
+    onViewOriginal: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
 ) {
     val colors = Ink.colors
-    var showDiscardDialog by remember { mutableStateOf(false) }
-    val isEditing = state.entryId != null
+    val focusManager = LocalFocusManager.current
+    val isEditing = state.draftOf != null
     val loadFailedWithoutData = state.error == EditorError.LOAD_FAILED &&
-        state.expectedRevision == null &&
-        state.entryId != null
+        !state.loading &&
+        state.draftId == null
 
-    fun requestBack() {
-        if (state.isDirty && !state.saving) {
-            showDiscardDialog = true
-        } else if (!state.saving) {
+    BackHandler {
+        if (state.loading || state.missing || loadFailedWithoutData) {
             onBack()
-        }
-    }
-
-    BackHandler(enabled = state.saving || (state.isDirty && !state.saving)) {
-        if (!state.saving) {
-            showDiscardDialog = true
+        } else {
+            onRequestExit()
         }
     }
 
@@ -144,8 +185,8 @@ fun EditorScreen(
             title = stringResource(
                 if (isEditing) R.string.editor_title_edit else R.string.editor_title_new,
             ),
-            onBack = ::requestBack,
-            backEnabled = !state.saving,
+            onBack = onRequestExit,
+            backEnabled = !state.completing,
         )
         when {
             state.loading -> {
@@ -194,59 +235,126 @@ fun EditorScreen(
             else -> {
                 EditorForm(
                     state = state,
-                    onTitleChange = onTitleChange,
-                    onBodyChange = onBodyChange,
+                    clockProvider = clockProvider,
+                    titleState = titleState,
+                    bodyState = bodyState,
+                    titleInputTransformation = titleInputTransformation,
+                    bodyInputTransformation = bodyInputTransformation,
                     onDateChange = onDateChange,
                     onTimeChange = onTimeChange,
-                    onSave = onSave,
+                    onComplete = onComplete,
                     modifier = Modifier.weight(1f),
                 )
             }
         }
     }
 
-    if (showDiscardDialog) {
+    if (state.exitPrompt) {
         AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
+            onDismissRequest = onDismissExitPrompt,
             containerColor = colors.background,
             title = {
                 Text(
-                    text = stringResource(R.string.editor_discard_title),
+                    text = stringResource(R.string.editor_exit_title),
                     style = InkType.sectionHeading,
                     color = colors.ink,
                 )
             },
             text = {
                 Text(
-                    text = stringResource(R.string.editor_discard_caption),
+                    text = stringResource(R.string.editor_exit_caption),
                     style = InkType.emptyBody,
                     color = colors.muted,
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDiscardDialog = false
-                        onBack()
-                    },
-                ) {
+                TextButton(onClick = onKeepDraft) {
                     Text(
-                        text = stringResource(R.string.editor_discard_confirm),
-                        color = colors.accent,
+                        text = stringResource(R.string.editor_exit_keep),
+                        color = colors.primary,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
+                Row {
+                    TextButton(onClick = onDismissExitPrompt) {
+                        Text(
+                            text = stringResource(R.string.editor_exit_continue),
+                            color = colors.primary,
+                        )
+                    }
+                    TextButton(onClick = onDiscardAndExit) {
+                        Text(
+                            text = stringResource(R.string.editor_exit_discard),
+                            color = colors.accent,
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    val conflict = state.conflict
+    if (conflict != null) {
+        AlertDialog(
+            onDismissRequest = onDismissConflict,
+            containerColor = colors.background,
+            title = {
+                Text(
+                    text = stringResource(R.string.editor_conflict_title),
+                    style = InkType.sectionHeading,
+                    color = colors.ink,
+                )
+            },
+            text = {
+                val savedAt = formatSavedTime(conflict.savedAtMs, clockProvider.zone())
+                val updatedAt = conflict.currentUpdatedMs
+                    ?.let { formatSavedTime(it, clockProvider.zone()) }
+                    ?: stringResource(R.string.editor_conflict_unknown_time)
+                Text(
+                    text = stringResource(
+                        R.string.editor_conflict_caption,
+                        savedAt,
+                        updatedAt,
+                    ),
+                    style = InkType.emptyBody,
+                    color = colors.muted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onSaveAsNew) {
                     Text(
-                        text = stringResource(R.string.editor_discard_cancel),
+                        text = stringResource(R.string.editor_conflict_save_new),
                         color = colors.primary,
                     )
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = onDismissConflict) {
+                        Text(
+                            text = stringResource(R.string.editor_conflict_keep),
+                            color = colors.primary,
+                        )
+                    }
+                    TextButton(
+                        onClick = onViewOriginal,
+                        enabled = state.draftOf != null,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.editor_conflict_view_original),
+                            color = colors.accent,
+                        )
+                    }
                 }
             },
         )
     }
 }
+
+private fun formatSavedTime(ms: Long, zone: ZoneId): String =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+        .format(Instant.ofEpochMilli(ms).atZone(zone))
 
 @Composable
 private fun EditorCenteredMessage(content: @Composable () -> Unit) {
@@ -284,15 +392,20 @@ private fun EditorActionButton(
 @Composable
 private fun EditorForm(
     state: EditorUiState,
-    onTitleChange: (String) -> Unit,
-    onBodyChange: (String) -> Unit,
+    clockProvider: ClockProvider,
+    titleState: TextFieldState,
+    bodyState: TextFieldState,
+    titleInputTransformation: InputTransformation,
+    bodyInputTransformation: InputTransformation,
     onDateChange: (String) -> Unit,
     onTimeChange: (String) -> Unit,
-    onSave: () -> Unit,
+    onComplete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
+    val focusManager = LocalFocusManager.current
     val horizontalPadding = 23.dp
+    val inputEnabled = !state.completing && state.savedEntryId == null
     val titleStyle = MaterialTheme.typography.headlineMedium.copy(
         fontSize = 26.sp,
         lineHeight = 38.sp,
@@ -314,30 +427,27 @@ private fun EditorForm(
                 .padding(horizontal = horizontalPadding),
         ) {
             Spacer(Modifier.height(4.dp))
-            BasicTextField(
-                value = state.title,
-                onValueChange = onTitleChange,
-                enabled = !state.saving,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                textStyle = titleStyle,
-                cursorBrush = SolidColor(colors.accent),
-                decorationBox = { innerTextField ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                    ) {
-                        if (state.title.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.editor_title_placeholder),
-                                style = titleStyle.copy(color = colors.muted),
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+            ) {
+                if (titleState.text.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.editor_title_placeholder),
+                        style = titleStyle.copy(color = colors.muted),
+                    )
+                }
+                BasicTextField(
+                    state = titleState,
+                    inputTransformation = titleInputTransformation,
+                    enabled = inputEnabled,
+                    modifier = Modifier.fillMaxWidth().testTag("editor_title"),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    textStyle = titleStyle,
+                    cursorBrush = SolidColor(colors.accent),
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -345,14 +455,18 @@ private fun EditorForm(
                 Text(
                     text = stringResource(
                         R.string.editor_count,
-                        state.title.length,
+                        state.titleLength,
                         EntryRules.MAX_TITLE_LENGTH,
                     ),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.sp,
                         letterSpacing = 0.sp,
                     ),
-                    color = colors.muted,
+                    color = if (state.titleLength >= EntryRules.MAX_TITLE_LENGTH) {
+                        colors.accent
+                    } else {
+                        colors.muted
+                    },
                 )
             }
             HorizontalDivider(
@@ -360,31 +474,29 @@ private fun EditorForm(
                 color = colors.edge,
             )
             Spacer(Modifier.height(14.dp))
-            BasicTextField(
-                value = state.body,
-                onValueChange = onBodyChange,
-                enabled = !state.saving,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 220.dp),
-                textStyle = bodyStyle,
-                cursorBrush = SolidColor(colors.accent),
-                decorationBox = { innerTextField ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 220.dp),
-                    ) {
-                        if (state.body.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.editor_body_placeholder),
-                                style = bodyStyle.copy(color = colors.muted),
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
-            )
+            ) {
+                if (bodyState.text.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.editor_body_placeholder),
+                        style = bodyStyle.copy(color = colors.muted),
+                    )
+                }
+                BasicTextField(
+                    state = bodyState,
+                    inputTransformation = bodyInputTransformation,
+                    enabled = inputEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 220.dp)
+                        .testTag("editor_body"),
+                    textStyle = bodyStyle,
+                    cursorBrush = SolidColor(colors.accent),
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -392,14 +504,18 @@ private fun EditorForm(
                 Text(
                     text = stringResource(
                         R.string.editor_count,
-                        state.body.length,
+                        state.bodyLength,
                         EntryRules.MAX_BODY_LENGTH,
                     ),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.sp,
                         letterSpacing = 0.sp,
                     ),
-                    color = colors.muted,
+                    color = if (state.bodyLength >= EntryRules.MAX_BODY_LENGTH) {
+                        colors.accent
+                    } else {
+                        colors.muted
+                    },
                 )
             }
             HorizontalDivider(
@@ -414,8 +530,8 @@ private fun EditorForm(
                 OutlinedTextField(
                     value = state.dateText,
                     onValueChange = onDateChange,
-                    enabled = !state.saving,
-                    modifier = Modifier.weight(1f),
+                    enabled = inputEnabled,
+                    modifier = Modifier.weight(1f).testTag("editor_date"),
                     label = { Text(stringResource(R.string.editor_date_label)) },
                     singleLine = true,
                     shape = RoundedCornerShape(InkRadius.base),
@@ -425,14 +541,23 @@ private fun EditorForm(
                 OutlinedTextField(
                     value = state.timeText,
                     onValueChange = onTimeChange,
-                    enabled = !state.saving,
-                    modifier = Modifier.weight(1f),
+                    enabled = inputEnabled,
+                    modifier = Modifier.weight(1f).testTag("editor_time"),
                     label = { Text(stringResource(R.string.editor_time_label)) },
                     placeholder = { Text(stringResource(R.string.editor_time_placeholder)) },
                     singleLine = true,
                     shape = RoundedCornerShape(InkRadius.base),
                     textStyle = MaterialTheme.typography.bodyMedium,
                     colors = editorFieldColors(),
+                )
+            }
+            val status = editorStatusText(state, clockProvider.zone())
+            if (status != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.staleBase) colors.accent else colors.muted,
                 )
             }
             val error = state.error
@@ -452,8 +577,11 @@ private fun EditorForm(
                 .padding(horizontal = horizontalPadding, vertical = 12.dp),
         ) {
             Button(
-                onClick = onSave,
-                enabled = !state.saving,
+                onClick = {
+                    focusManager.clearFocus()
+                    onComplete()
+                },
+                enabled = !state.completing && state.savedEntryId == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 49.dp),
@@ -466,7 +594,7 @@ private fun EditorForm(
                 ),
                 elevation = null,
             ) {
-                if (state.saving) {
+                if (state.completing || state.saving) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         color = colors.onPrimary,
@@ -476,13 +604,26 @@ private fun EditorForm(
                 }
                 Text(
                     text = stringResource(
-                        if (state.saving) R.string.editor_saving else R.string.editor_save,
+                        if (state.completing) R.string.editor_completing else R.string.editor_complete,
                     ),
                     style = InkType.buttonPrimary,
                 )
             }
         }
     }
+}
+
+@Composable
+private fun editorStatusText(state: EditorUiState, zone: ZoneId): String? = when {
+    state.saving -> stringResource(R.string.editor_status_saving)
+    state.pending -> stringResource(R.string.editor_status_dirty)
+    state.staleBase -> stringResource(R.string.editor_status_stale)
+    state.savedAtMs != null -> stringResource(
+        if (state.restored) R.string.editor_status_restored_saved else R.string.editor_status_saved,
+        formatSavedTime(state.savedAtMs, zone),
+    )
+    state.restored -> stringResource(R.string.editor_status_restored)
+    else -> null
 }
 
 @Composable

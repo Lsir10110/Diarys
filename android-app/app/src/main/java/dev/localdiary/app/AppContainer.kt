@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.room.Room
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.SystemClockProvider
+import dev.localdiary.app.core.WriteGate
 import dev.localdiary.app.data.db.DiaryDb
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.data.repo.RoomDiaryRepository
@@ -16,6 +17,7 @@ class AppContainer(
     application: Application,
 ) {
     val clockProvider: ClockProvider = SystemClockProvider()
+    val writeGate: WriteGate = WriteGate()
 
     val database: DiaryDb = Room.databaseBuilder(
         application,
@@ -26,5 +28,6 @@ class AppContainer(
     val diaryRepository: DiaryRepository = RoomDiaryRepository(
         database = database,
         clockProvider = clockProvider,
+        writeGate = writeGate,
     )
 }

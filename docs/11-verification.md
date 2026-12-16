@@ -269,3 +269,55 @@ Gradle 的依赖缓存按仓库 URL 关联。本项目通过镜像 init 脚本�
 - `:app:assembleDebug`：14,221,214 字节；`:app:assembleRelease`（未签名）：9,778,899 字节；`:app:testDebugUnitTest` 通过。
 - 最终签名顺序清理后重跑 `:app:connectedDebugAndroidTest`：三台模拟器各 16 tests、0 failures，BUILD SUCCESSFUL（日志 `.work/gradle-connected-t04-all-final.log`）。
 - docs 自检由 `python docs/tools/check.py` 输出 5/5 PASS。
+
+## T05 草稿状态机、草稿箱与提交恢复（2026-12-16）
+
+范围：独立 DRAFT 会话、`TextFieldState` 单一编辑源、600 ms 停写防抖与 3 s 最长写入间隔、组合输入暂缓落盘、草稿箱、保留草稿/放弃修改/继续写、完成提交、原文版本冲突另存新篇、写失败回滚、旋转与杀进程恢复。对应 A06–A09；图片、长正文滚动、回收站与搜索留待后续任务。
+
+### JVM 单元测试（23/23）
+
+| 测试类 | 用例数 | 覆盖 |
+|---|---:|---|
+| `ClockProviderTest` | 1 | 可注入时间源（T04 回归） |
+| `TurnRulesTest` | 10 | 翻页规则（T03 回归） |
+| `DiaryDatesTest` | 4 | 日期/时间解析与拒绝（T04 回归） |
+| `EntryRulesTest` | 5 | 标题/正文校验与预览（T04 回归） |
+| `DraftRulesTest` | 3 | 空文本与换行归一、超限/非法字符/元数据校验、码点计数 |
+| 合计 | 23 | `:app:testDebugUnitTest` BUILD SUCCESSFUL，0 failures / 0 errors |
+
+### 仪器测试（27 tests，三台模拟器）
+
+| 设备 | Android | 结果 |
+|---|---|---|
+| emulator-5554（`sdk_gphone64_x86_64`） | 16 (API 36) | 27 tests, 0 failures |
+| emulator-5556（`sdk_gphone64_x86_64`） | 12 (API 31) | 27 tests, 0 failures |
+| emulator-5558（`Android SDK built for x86_64`） | 8.0.0 (API 26) | 27 tests, 0 failures |
+
+用例构成：`EmptyHomeTest`（1）、`DiarySchemaBaselineTest`（3）、`DiaryDaoBaselineTest`（7）、`RoomDiaryRepositoryTest`（5）、`DraftRepositoryTest`（6）、`EditorInputTest`（3）、`EditorFlowTest`（2），合计 27。
+
+- `DraftRepositoryTest`：打开旧文复制标签/图片且完成前不改原文；过期 `base_revision` 保留双版本并另存新篇；放弃只删草稿且幂等；校验/版号拒绝与迟到 flush 不复活草稿；首次 flush 创建草稿且草稿箱只列非空草稿；SQLite trigger 模拟写失败时 flush 与 commit 均回滚、原文与草稿不变。
+- `EditorInputTest`：标题 80/81 整体拒绝且不截断、不移动光标；正文保留 emoji、空行并把 CRLF 归一为 LF，50,000/50,001 UTF-16 单元整体拒绝并显示说明；空的新草稿点完成显示“标题和正文至少填写一项”，输入后才可完成。
+- `EditorFlowTest`：新建草稿自动保存后连点完成只生成一篇条目、清空草稿且 `onSaved` 仅一次；外部更新原文后完成弹出冲突对话框，切“另存新篇”后原文保持外部修改、新条目使用草稿内容。
+
+### 手动验证（API 36 模拟器，debug 包）
+
+- **A06 新建草稿恢复**：写第一篇 → 输入标题 `NewDraftAutoSave`、正文 `Line1` / `Line2` → 自动保存后状态“草稿已保存 12-16 17:11” → `force-stop` → 重启 → 草稿箱显示 → 打开恢复（“已恢复草稿 · 保存于…”)→ 完成生成详情，正文保留两段（`.work/t05_home.png`、`t05_editor.png`、`t05_autosave.png`、`t05_drafts.png`、`t05_restored.png`、`t05_completed.png`、`t05_status_saved.png`）。
+- **A06/A07 旧文草稿与放弃**：详情 → 编辑 → 在已有草稿上把正文末尾改为 `Line2Edited` → `force-stop` → 草稿箱恢复 → 再输入 `X` 后返回弹“保留草稿?”（继续写/放弃修改/保留草稿）→ 选择放弃修改，草稿箱清空，原文仍为 `Line1` / `Line2`，之后完成旧文编辑只更新该原文（`.work/t05_edit_existing.png`、`t05_drafts2.png`、`t05_restored_existing.png`、`t05_back_nochange.png`、`t05_exit_dialog.png`、`t05_discarded.png`、`t05_original_intact.png`、`t05_existing_completed.png`）。
+- **旋转**：新建草稿输入 `RotationTest` 后由竖屏切到横屏（2340×1080），标题仍在、编辑器可用；验证后恢复竖屏（`.work/t05_rotate_before.png`、`t05_rotate_after.png`）。
+- **失败与冲突**：A09 的 flush/commit 失败回滚、过期 base_revision 与另存新篇、空内容拒绝由上述仪器测试覆盖；未在本轮手动注入真实磁盘写满（测试用 SQLite trigger 模拟）。
+- **状态提示修正**：自动保存成功后原状态文字仍显示“有更改，稍后自动保存”；改为依据 `pending` 状态显示后，等待落盘即显示“草稿已保存”时间。
+
+### 边界与未覆盖
+
+- T05 已覆盖 A06–A09 的模拟器与自动化范围：独立草稿、杀进程恢复到最后成功落盘版本、自动保存与完成屏障、旧文 base_revision 冲突、放弃仅删草稿、失败回滚、旋转保留文字。
+- **未执行**：真实中文拼音组合输入、语音输入法替换、IME 撤销/重做、中文软键盘光标与候选栏行为（模拟器只有 LatinIME，无中文输入法）；A08 的 emoji、空行、CRLF→LF、粘贴超限整次拒绝由 `EditorInputTest` 覆盖，但不能替代真实 IME 测试。需在有中文输入法的设备/模拟器上补测后再更新对应放行结论。
+- A07 的完成瞬间旋转仅由“横屏保留文本”手动验证，未在点击完成的同一时刻自动旋转；杀进程发生在自动保存之后，未验证组合中文本丢失后的表现（按设计恢复到最后成功落盘版本）。
+- 未覆盖 T07 长正文真实滚动与软键盘 Insets、T08 图片选择与重编码、T11 回收站、T12 搜索、系统返回手势之外的悬浮窗控件与无障碍语义完整验证；不得以本记录代替后续任务或正式候选版本真机矩阵。
+- 手动验证仅在 API 36 模拟器、debug 包、测试标题/正文上执行；三台模拟器仅验证 `connectedDebugAndroidTest` 与安装冒烟，未在真机运行 T05。
+
+### 构建与静态检查
+
+- `:app:lintDebug`：0 errors，8 warnings（均为 T01 既有项：6 × `NewerVersionAvailable`、`ObsoleteSdkInt`、`UnusedResources` paper_grain.jpg）；T05 新增的 `ModifierParameter` 与未使用字符串警告已清零。
+- `:app:assembleDebug`：14,355,274 字节；`:app:assembleRelease`（未签名）：9,852,831 字节；`:app:testDebugUnitTest` 通过。
+- 最终源码 `:app:connectedDebugAndroidTest`：三台模拟器各 27 tests、0 failures，BUILD SUCCESSFUL（日志 `.work/t05_connected_final.log`）。
+- docs 自检由 `python docs/tools/check.py` 输出 5/5 PASS。

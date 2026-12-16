@@ -17,6 +17,9 @@ interface DocumentTagDao {
     @Query("SELECT tag FROM document_tag WHERE document_id = :documentId ORDER BY tag")
     suspend fun tagsOf(documentId: String): List<String>
 
+    @Query("DELETE FROM document_tag WHERE document_id = :documentId")
+    suspend fun deleteTags(documentId: String): Int
+
     @Query(
         """
         INSERT INTO document_tag(document_id,tag)

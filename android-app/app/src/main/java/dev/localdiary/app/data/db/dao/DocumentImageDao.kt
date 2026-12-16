@@ -17,6 +17,9 @@ interface DocumentImageDao {
     @Query("SELECT * FROM document_image WHERE document_id = :documentId ORDER BY position")
     suspend fun imagesOf(documentId: String): List<DocumentImageEntity>
 
+    @Query("DELETE FROM document_image WHERE document_id = :documentId")
+    suspend fun deleteImages(documentId: String): Int
+
     @Query(
         """
         INSERT INTO document_image(document_id,position,sha256)

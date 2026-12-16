@@ -19,6 +19,26 @@ interface DocumentDao {
 
     @Query(
         """
+        SELECT * FROM document
+        WHERE kind='DRAFT' AND deleted_ms IS NULL AND draft_of=:entryId
+        LIMIT 1
+        """,
+    )
+    suspend fun getDraftForEntry(entryId: String): DocumentEntity?
+
+    @Query(
+        """
+        SELECT id,draft_of,diary_date,minute,title,substr(body,1,96) AS preview,updated_ms
+        FROM document
+        WHERE kind='DRAFT' AND deleted_ms IS NULL
+         AND (trim(title)<>'' OR trim(body)<>'')
+        ORDER BY updated_ms DESC,id DESC
+        """,
+    )
+    suspend fun drafts(): List<DraftListItem>
+
+    @Query(
+        """
         SELECT id,diary_date,minute,title,substr(body,1,96) AS preview,mood,favorite,
          (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
         FROM document AS d
@@ -126,6 +146,38 @@ interface DocumentDao {
         now: Long,
         rev: Long,
     ): Int
+
+    @Query(
+        """
+        UPDATE document SET diary_date=:date, minute=:minute, zone_id=:zone, title=:title,
+         body=:body, mood=:mood, place=:place, updated_ms=:now, revision=revision+1
+        WHERE id=:id AND kind='DRAFT' AND deleted_ms IS NULL AND revision=:rev
+        """,
+    )
+    suspend fun updateDraft(
+        id: String,
+        date: String,
+        minute: Int,
+        zone: String,
+        title: String,
+        body: String,
+        mood: String?,
+        place: String?,
+        now: Long,
+        rev: Long,
+    ): Int
+
+    @Query(
+        """
+        UPDATE document SET kind='ENTRY', draft_of=NULL, base_revision=NULL, favorite=0,
+         updated_ms=:now, revision=revision+1
+        WHERE id=:id AND kind='DRAFT' AND deleted_ms IS NULL AND revision=:rev
+        """,
+    )
+    suspend fun commitDraftAsNew(id: String, now: Long, rev: Long): Int
+
+    @Query("DELETE FROM document WHERE id=:id AND kind='DRAFT' AND revision=:rev")
+    suspend fun deleteDraft(id: String, rev: Long): Int
 
     @Query(
         """

@@ -86,6 +86,7 @@ fun TimelineRoute(
     clockProvider: ClockProvider,
     onOpenEntry: (String) -> Unit,
     onWrite: () -> Unit,
+    onOpenDrafts: () -> Unit,
     onOpenTurnLab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -100,6 +101,7 @@ fun TimelineRoute(
         onLoadMore = viewModel::loadMore,
         onOpenEntry = onOpenEntry,
         onWrite = onWrite,
+        onOpenDrafts = onOpenDrafts,
         onOpenTurnLab = onOpenTurnLab,
         modifier = modifier,
     )
@@ -114,6 +116,7 @@ fun TimelineScreen(
     onLoadMore: () -> Unit = {},
     onOpenEntry: (String) -> Unit = {},
     onWrite: () -> Unit = {},
+    onOpenDrafts: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
 ) {
     val today = remember(clockProvider) { clockProvider.today() }
@@ -154,6 +157,7 @@ fun TimelineScreen(
                     today = today,
                     compactHeight = compactHeight,
                     narrow = narrow,
+                    onOpenDrafts = onOpenDrafts,
                 )
             }
             when {
@@ -526,6 +530,7 @@ private fun HomeHero(
     today: LocalDate,
     compactHeight: Boolean,
     narrow: Boolean,
+    onOpenDrafts: () -> Unit,
 ) {
     val colors = Ink.colors
     val heroHeight = if (compactHeight) {
@@ -556,6 +561,16 @@ private fun HomeHero(
                 .padding(start = InkDimens.contentPadding, end = 12.dp),
         ) {
             Wordmark(modifier = Modifier.align(Alignment.CenterStart))
+            TextButton(
+                onClick = onOpenDrafts,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Text(
+                    text = stringResource(R.string.home_drafts),
+                    style = InkType.chip,
+                    color = colors.muted,
+                )
+            }
         }
         TodayDate(
             today = today,

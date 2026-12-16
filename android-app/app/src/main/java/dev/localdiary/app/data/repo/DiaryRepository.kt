@@ -5,6 +5,14 @@ import dev.localdiary.app.domain.model.EntryDraftInput
 import dev.localdiary.app.domain.model.EntrySummary
 import dev.localdiary.app.domain.model.SaveEntryResult
 import dev.localdiary.app.domain.model.TimelineCursor
+import dev.localdiary.app.domain.model.Draft
+import dev.localdiary.app.domain.model.DraftCommitResult
+import dev.localdiary.app.domain.model.DraftDiscardResult
+import dev.localdiary.app.domain.model.DraftSaveResult
+import dev.localdiary.app.domain.model.DraftSnapshot
+import dev.localdiary.app.domain.model.DraftSummary
+import dev.localdiary.app.domain.model.OpenDraftResult
+import java.time.LocalDate
 
 interface DiaryRepository {
     suspend fun timeline(cursor: TimelineCursor?): List<EntrySummary>
@@ -18,4 +26,22 @@ interface DiaryRepository {
         expectedRevision: Long,
         draft: EntryDraftInput,
     ): SaveEntryResult
+
+    suspend fun openDraft(entryId: String?, date: LocalDate): OpenDraftResult
+
+    suspend fun openDraftById(draftId: String): OpenDraftResult
+
+    suspend fun drafts(): List<DraftSummary>
+
+    suspend fun flushDraft(
+        draftId: String,
+        expectedRevision: Long,
+        snapshot: DraftSnapshot,
+    ): DraftSaveResult
+
+    suspend fun commitDraft(draftId: String, expectedRevision: Long): DraftCommitResult
+
+    suspend fun saveDraftAsNew(draftId: String, expectedRevision: Long): DraftCommitResult
+
+    suspend fun discardDraft(draftId: String, expectedRevision: Long): DraftDiscardResult
 }
