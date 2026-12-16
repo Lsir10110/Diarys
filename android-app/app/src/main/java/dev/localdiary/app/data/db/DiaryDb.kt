@@ -3,6 +3,7 @@ package dev.localdiary.app.data.db
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import dev.localdiary.app.data.db.dao.AnchorDao
+import dev.localdiary.app.data.db.dao.ArchiveDao
 import dev.localdiary.app.data.db.dao.AssetDao
 import dev.localdiary.app.data.db.dao.BookDao
 import dev.localdiary.app.data.db.dao.DocumentDao
@@ -28,6 +29,8 @@ import dev.localdiary.app.data.db.entity.DocumentTagEntity
     exportSchema = true,
 )
 abstract class DiaryDb : RoomDatabase() {
+    abstract fun archiveDao(): ArchiveDao
+
     abstract fun bookDao(): BookDao
 
     abstract fun documentDao(): DocumentDao

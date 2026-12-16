@@ -113,7 +113,7 @@ internal fun Bitmap.resized(scale: Double): Bitmap {
     return result
 }
 
-private fun decode(file: File): Bitmap {
+internal fun decode(file: File): Bitmap {
     val info = file.bounds()
     checkContainer(file, info.outMimeType)
     val width = info.outWidth

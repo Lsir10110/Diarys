@@ -438,3 +438,28 @@ DraftRepositoryTest 在内存 Room 库写入 1 万篇短文，按无命中词扫
 - `purged` 在提交后、清理文件前中断。重新打开后原文和关联已删除，启动恢复移除孤立图片记录和文件。
 
 未做实体机断电测试。书籍由测试库创建和删除，当前「查看相关书籍」仅展示只读列表和章节位置。T13 交付正式书架时需再走一次成书、跳转和删书的界面流程。
+
+## T09 备份 V1 编解码与临时库验证
+
+2026-12-17，基于 T08 的 61072ed。无新增依赖，Room 仍为 v2。使用全新 API 26 和 API 36 x86_64 模拟器与合成数据。沿用 T07 的离线 Gradle 构建和指定设备安装测试流程。运行全套测试前须确认是空白测试设备，EmptyHomeTest 会清空调试数据库。
+
+### 复现与结果
+
+在仓库根目录运行 `python docs/tools/check.py`，通过 5/5。在 android-app 目录执行下列命令。
+
+~~~powershell
+.\gradlew.bat --offline --max-workers=2 "-Pkotlin.compiler.execution.strategy=in-process" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+# 按实际测试设备替换序列号，安装同一轮两个 Debug 包后单独复现备份检查
+adb -s emulator-5580 shell am instrument -w -e class dev.localdiary.app.data.archive.ArchiveValidatorTest dev.localdiary.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+~~~
+
+Debug、AndroidTest、Release 构建通过。JVM 44/44，含 5 项新增编解码测试。Lint 0 错误、8 条既有警告、1 条提示。API 26 和 API 36 全套各通过 63/63，含 7 项新增备份测试。API 36 首轮通过备份测试后，在 ReviewFlowTest 期间模拟器进程退出，原因未确定。关闭 API 26 后独立重跑 API 36，以完整轮次计数。Release 合并清单无网络、定位、广泛媒体权限，allowBackup 为 false。检查三个 APK 的归档目录，样包只进入 AndroidTest。
+
+| 场景 | 结果 |
+|---|---|
+| A19 有效样包与本地重打包 | 从 valid-v1.zip 读入独立磁盘临时库，得到 2 篇活动、1 篇回收站、2 个草稿、1 章、1 本书、1 张图片和 2 个锚点。沿用样包导出时间，校对清单、3794 字节记录和图片。用 ArchiveWriter 生成新 ZIP 后重新校验，逐项比对解压后的原始字节。改动等长图片后写出失败。 |
+| A19 分页 | 空库生成零字节记录。70 篇长文和 140 个标签跨批导出，包含 SQLite BINARY 与 UTF-16 顺序不同的字符。重新导入另一临时库再导出，清单与记录相同。 |
+| A20 不可接受的内容 | 拒绝 future、hash、broken-ref 三个样包。另测同名条目、额外文件、缺图、非普通文件、目录截断、超大清单、超长行、错误编码、重复键、未知字段、类型错误和错序。即使更新散列，非法日期、错误草稿目标、图片位置缺口、章序不连续、越界或切开 emoji 的锚点仍被拒绝。已永久删除的来源和待解决的草稿版本冲突允许通过。 |
+| 临时文件生命周期 | 检查取消时释放临时库与图片。模拟启动残留目录并运行清理，保留活动任务与其他目录。验证失败后单独的对照库、图片引用及对照文件保持原状。 |
+
+本轮只验证归档层。没有接入系统文件选择器或写回正式库。未跑实体机、容量上限全尺寸文件、真实进程中断、磁盘满或异机恢复。T10–12 继续覆盖这些流程。

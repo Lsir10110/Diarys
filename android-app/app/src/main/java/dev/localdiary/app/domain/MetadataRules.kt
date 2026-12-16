@@ -16,7 +16,7 @@ object MetadataRules {
     fun tag(raw: String) = Normalizer.normalize(raw.trim(), Normalizer.Form.NFC).removePrefix("#").trim()
 
     // SQLite BINARY compares UTF-8 bytes. Kotlin's UTF-16 order differs for supplementary characters.
-    private val binary = Comparator<String> { a, b ->
+    internal val binary = Comparator<String> { a, b ->
         var i = 0
         while (i < a.length && i < b.length) {
             val left = a.codePointAt(i)

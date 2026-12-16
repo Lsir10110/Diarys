@@ -1,6 +1,7 @@
 package dev.localdiary.app
 
 import android.app.Application
+import dev.localdiary.app.data.archive.ArchiveJobs
 import dev.localdiary.app.data.files.AssetStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,13 @@ class AppContainer(
 
     init {
         editorSessions.scope.launch(Dispatchers.IO) {
+            try {
+                ArchiveJobs.recover(application)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Retry abandoned archive cleanup on the next launch, independently of image recovery.
+            }
             delay(2000)
             try {
                 images.recover(database, writeGate)
