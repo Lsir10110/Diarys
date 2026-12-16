@@ -1,15 +1,23 @@
 package dev.localdiary.app
 
 import android.app.Application
+import androidx.room.Room
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.SystemClockProvider
+import dev.localdiary.app.data.db.DiaryDb
 
 /**
  * Manually constructed dependency graph. It stays process-wide and is created
- * by [DiaryApp]; later tasks add the database, repositories and the write gate.
+ * by [DiaryApp]; later tasks add repositories and the write gate.
  */
 class AppContainer(
-    @Suppress("UNUSED_PARAMETER") application: Application,
+    application: Application,
 ) {
     val clockProvider: ClockProvider = SystemClockProvider()
+
+    val database: DiaryDb = Room.databaseBuilder(
+        application,
+        DiaryDb::class.java,
+        DiaryDb.NAME,
+    ).build()
 }

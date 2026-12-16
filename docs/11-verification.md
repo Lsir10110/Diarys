@@ -106,3 +106,48 @@ Gradle 的依赖缓存按仓库 URL 关联。本项目通过镜像 init 脚本�
 8. **离线缓存**：本机通过镜像 init 脚本构建，工程未改为镜像仓库；更换环境后需重新完成一次在线依赖拉取。
 9. **调试入口**：debug 包含 `PreviewActivity` 与 `.debug` 后缀，这是 Android Studio/Compose 调试配置；QA 时只检查 Release 清单，不要把 debug 清单当作发布结论。
 10. **Git 仓库**：工作区已初始化 Git（`main` 分支），远端为 `git@github.com:Lsir10110/Diarys.git`；T01 做一次独立提交。`.work/`、`android-app/local.properties` 与构建目录均未入库。
+
+## T02　Room 实体、外键、索引、DAO 与基线数据
+
+- **日期**：2026-12-16（Asia/Shanghai）
+- **状态**：T02 交付条件通过：六个 Room Entity、外键、索引、DAO、schema JSON 与基线数据测试完成；A03、A04 的数据库层已覆盖，UI 层留待后续任务。
+- **相关文档**：[02 技术选型与架构](02-architecture.md)、[03 数据库设计](03-database.md)、[07 开发计划](07-plan.md)、[08 验收用例](08-qa.md)
+
+### 实现范围
+
+- `data/db/DiaryDb.kt`：Room 数据库版本 1，注册六个实体与六个 DAO，`exportSchema = true`；`AppContainer` 创建进程级 `DiaryDb`，数据库文件名为 `diary.db`。
+- 六个 Entity：`BookEntity`、`DocumentEntity`、`DocumentTagEntity`、`AssetEntity`、`DocumentImageEntity`、`AnchorEntity`；表列、自引用与书外键、CASCADE/RESTRICT、复合主键、唯一索引和普通索引均按 [03](03-database.md) 与 [schema-v1.sql](sql/schema-v1.sql) 声明。
+- DAO 覆盖 [queries.sql](sql/queries.sql) 的 `timeline`、`month`、`search`、`trash`、`restore`、`purge`、`chapter`、`applyDraft`，以及六表的基础读写、标签/图片快照复制和孤儿资产查询。
+- 已提交 Room 生成的 `android-app/app/schemas/dev.localdiary.app.data.db.DiaryDb/1.json`（identityHash `1d2ae28e63ac8ed027694824c0185e3c`）；androidTest 通过测试 APK 的 assets 读取 `docs/sql/schema-v1.sql` 与 `docs/sql/audit.sql` 作为基线。
+
+### 构建与测试
+
+| 检查 | 命令 / 变体 | 实际结果 | 结论 |
+|---|---|---|---|
+| Schema 对照 | `:app:connectedDebugAndroidTest` 中的 `DiarySchemaBaselineTest` | 以 `schema-v1.sql` 建参考库，逐表比对 `table_info`、`foreign_key_list`、`index_list`、`index_info`，忽略 Room 内部表与 SQLite 自动索引；`audit.sql` 零行、`foreign_key_check` 零行、`integrity_check = ok` | 通过 |
+| 导出 schema JSON | `DiarySchemaBaselineTest.exportedSchemaJsonDescribesAllSixTables` | 测试 APK assets 中的 `1.json` 包含六表及关键索引名，`formatVersion` 与 `version` 正确 | 通过 |
+| 基线数据重开与审计 | `DiarySchemaBaselineTest.baselineDataSurvivesReopenAndPassesAudits` | 写入六表有效基线数据、关闭重开后各 DAO 查询正确，审计与完整性检查通过 | 通过 |
+| DAO 基线测试 | `DiaryDaoBaselineTest` 的 7 个测试 | 同分钟稳定排序与草稿隔离；65 篇同日期同分钟分三批（30/30/5）无重复缺漏，月历仅计 65 篇正式记录；字面量搜索、筛选与 `skip`；回收/恢复/永久删除的版本守卫与草稿保护；`applyDraft` 版本守卫；章节快照复制标签和图片并在源日记永久删除后保留、书籍级联与资产引用约束；六表主键/唯一索引/复合外键约束 | 通过 |
+| 设备执行 | `:app:connectedDebugAndroidTest`，模拟器 `diary_api26`（Android 8.0.0）、`diary_api31`（Android 12）、`diary_api36`（Android 16） | 每台 11 个测试（T02 数据库测试 10 个 + 既有 `EmptyHomeTest` 1 个），均 0 failures、0 errors；`BUILD SUCCESSFUL in 2m 12s` | 通过 |
+| Debug / Release 构建 | `:app:assembleDebug :app:assembleRelease` | `BUILD SUCCESSFUL in 2m 1s`；debug APK 13,776,407 字节，release 未签名 APK 9,610,647 字节 | 通过 |
+| JVM 单测 | `:app:testDebugUnitTest` | `ClockProviderTest` 1 个测试，0 失败、0 错误 | 通过 |
+| Lint | `:app:lintDebug` | 0 errors，8 warnings（与 T01 相同的 `NewerVersionAvailable` 6 条、`ObsoleteSdkInt` 1 条、`UnusedResources` 1 条） | 通过（无错误） |
+| 文档检查 | `python docs/tools/check.py` | 5/5 通过 | 通过 |
+
+**证据编号（本机临时文件，不随项目提交）**：
+- `V-T02-01`：三台模拟器 `connectedDebugAndroidTest` 原始日志 `gradle-connected-t02-all.log`（临时目录）
+- `V-T02-02`：`android-app/app/build/outputs/androidTest-results/connected/debug/` 下的三份 JUnit XML（`diary_api26`、`diary_api31`、`diary_api36`）
+- `V-T02-03`：Room 导出 schema `android-app/app/schemas/dev.localdiary.app.data.db.DiaryDb/1.json`（入库）
+- 构建、单测与 lint 报告位于 `android-app/app/build/reports/`。
+
+### A03、A04 覆盖情况
+
+| 用例 | 状态 | 已覆盖 | 未覆盖 |
+|---|---|---|---|
+| A03（新建磁盘库、导出 schema、核对六表/主外键/索引；后续 `MigrationTestHelper`） | **数据库层通过** | Room 磁盘库由 DAO 测试实际创建并重开；导出 schema 已提交；与 `schema-v1.sql` 参考库比对六表、外键和索引；`audit.sql`、`foreign_key_check`、`integrity_check` 均零问题 | V1 没有历史迁移；`MigrationTestHelper` 与升级迁移留待首次结构变更 |
+| A04（同日同分钟 65 篇、翻三批、编辑较早一篇、草稿/章节/回收记录） | **数据库层通过** | 65 篇同日期同分钟数据分 30/30/5 三批，稳定排序无重复缺漏，月历仅计 65 篇正式记录；草稿不进入时间线；章节快照与回收记录已测试 | 依赖的 UI 列表、编辑与日期模型在 T04 及后续任务验证 |
+
+### 未执行与说明
+
+1. 真机验证未执行；T02 仅涉及数据库与测试，没有新增界面。
+2. V1 不包含迁移，未执行 `MigrationTestHelper`；首次结构变更时补充。

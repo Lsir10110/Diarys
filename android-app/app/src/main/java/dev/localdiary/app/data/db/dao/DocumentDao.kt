@@ -1,0 +1,129 @@
+package dev.localdiary.app.data.db.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import dev.localdiary.app.data.db.entity.DocumentEntity
+
+@Dao
+interface DocumentDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(document: DocumentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(documents: List<DocumentEntity>)
+
+    @Query("SELECT * FROM document WHERE id = :id")
+    suspend fun getById(id: String): DocumentEntity?
+
+    @Query(
+        """
+        SELECT id,diary_date,minute,title,substr(body,1,96) AS preview,mood,favorite,
+         (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+        FROM document AS d
+        WHERE kind='ENTRY' AND deleted_ms IS NULL
+         AND (:beforeDate IS NULL OR diary_date<:beforeDate
+         OR (diary_date=:beforeDate AND minute<:beforeMinute)
+         OR (diary_date=:beforeDate AND minute=:beforeMinute AND id<:beforeId))
+        ORDER BY diary_date DESC,minute DESC,id DESC LIMIT 30
+        """,
+    )
+    suspend fun timeline(
+        beforeDate: String?,
+        beforeMinute: Int?,
+        beforeId: String?,
+    ): List<TimelineItem>
+
+    @Query(
+        """
+        SELECT diary_date,count(*) AS total FROM document
+        WHERE kind='ENTRY' AND deleted_ms IS NULL AND diary_date>=:lo AND diary_date<:hi
+        GROUP BY diary_date ORDER BY diary_date
+        """,
+    )
+    suspend fun month(lo: String, hi: String): List<MonthCount>
+
+    @Query(
+        """
+        SELECT id,diary_date,minute,title,substr(body,1,96) AS preview FROM document d
+        WHERE kind='ENTRY' AND deleted_ms IS NULL
+         AND (:onlyFav=0 OR favorite=1)
+         AND (:tag IS NULL OR EXISTS(SELECT 1 FROM document_tag WHERE document_id=d.id AND tag=:tag))
+         AND (:mood IS NULL OR mood=:mood)
+         AND (:q='' OR instr(lower(title),lower(:q))>0 OR instr(lower(body),lower(:q))>0
+         OR instr(lower(coalesce(place,'')),lower(:q))>0
+         OR EXISTS(SELECT 1 FROM document_tag WHERE document_id=d.id AND instr(lower(tag),lower(:q))>0))
+        ORDER BY diary_date DESC,minute DESC,id DESC LIMIT 30 OFFSET :skip
+        """,
+    )
+    suspend fun search(
+        onlyFav: Boolean,
+        tag: String?,
+        mood: String?,
+        q: String,
+        skip: Int,
+    ): List<SearchItem>
+
+    @Query(
+        """
+        UPDATE document SET deleted_ms=:now,updated_ms=:now,revision=revision+1
+        WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND revision=:rev
+         AND NOT EXISTS(SELECT 1 FROM document WHERE draft_of=:id)
+        """,
+    )
+    suspend fun trash(id: String, rev: Long, now: Long): Int
+
+    @Query(
+        """
+        UPDATE document SET deleted_ms=NULL,updated_ms=:now,revision=revision+1
+        WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NOT NULL AND revision=:rev
+        """,
+    )
+    suspend fun restore(id: String, rev: Long, now: Long): Int
+
+    @Query(
+        """
+        DELETE FROM document WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NOT NULL AND revision=:rev
+        """,
+    )
+    suspend fun purge(id: String, rev: Long): Int
+
+    @Query(
+        """
+        INSERT INTO document(id,kind,diary_date,minute,zone_id,title,body,mood,place,favorite,
+         created_ms,updated_ms,revision,book_id,ordinal,source_id)
+        SELECT :chapterId,'CHAPTER',diary_date,minute,zone_id,title,body,mood,place,0,
+         :now,:now,1,:bookId,:ordinal,id FROM document
+        WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND revision=:rev
+        """,
+    )
+    suspend fun chapter(
+        chapterId: String,
+        bookId: String,
+        ordinal: Int,
+        id: String,
+        rev: Long,
+        now: Long,
+    ): Long
+
+    @Query(
+        """
+        UPDATE document SET diary_date=:date, minute=:minute, zone_id=:zone, title=:title,
+         body=:body,mood=:mood,place=:place,updated_ms=:now,revision=revision+1
+        WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND revision=:rev
+        """,
+    )
+    suspend fun applyDraft(
+        id: String,
+        date: String,
+        minute: Int,
+        zone: String,
+        title: String,
+        body: String,
+        mood: String?,
+        place: String?,
+        now: Long,
+        rev: Long,
+    ): Int
+}

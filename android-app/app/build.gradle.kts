@@ -46,6 +46,7 @@ android {
     }
 
     sourceSets["androidTest"].assets.srcDir("$projectDir/schemas")
+    sourceSets["androidTest"].assets.srcDir("$rootDir/../docs/sql")
 
     packaging {
         resources {
