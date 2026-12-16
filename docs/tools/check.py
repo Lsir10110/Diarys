@@ -197,6 +197,14 @@ def run():
     require(runq("applyDraft",**p).rowcount==0,"stale update")
     for q,rev in (("trash",1),("restore",2),("trash",3),("purge",4)):
         require(runq(q,rev=rev,id=uid(1),now=NOW).rowcount==1,q)
+        versions = runq("trashVersions",sourceId=uid(1)).fetchall()
+        copies = runq("retainedBooks",sourceId=uid(1)).fetchall()
+        if q == "trash":
+            require([tuple(row) for row in versions] == [(uid(1),rev+1)],"trash version")
+            require(len(copies)==1 and copies[0]["id"]==uid(10) and
+                    copies[0]["copies"]==1 and copies[0]["firstChapter"]==1,"retained book")
+        else:
+            require(not versions and not copies,"no longer in trash")
     require(db.execute("SELECT body FROM document WHERE id=?",(uid(6),)).fetchone()[0].startswith("渡口"),"snapshot")
     require(not runq("orphanAssets").fetchall(),"asset retained")
     print("PASS 4/5 | draft guard, stale revision, trash, restore, snapshot isolation")

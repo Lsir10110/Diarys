@@ -324,6 +324,12 @@ class EditorAndTimelineTest {
             if (query.text == "slow") withContext(NonCancellable) { delay(1000) }
             return listOf(EntrySummary(query.text, date, 5, "", "", null, false, null))
         }
+        override suspend fun trash(id: String, revision: Long) = error("unexpected")
+        override suspend fun trashed(limit: Int) = error("unexpected")
+        override suspend fun trashedEntry(id: String) = error("unexpected")
+        override suspend fun restore(id: String, revision: Long) = error("unexpected")
+        override suspend fun planPurge(sourceId: String?) = error("unexpected")
+        override suspend fun purge(plan: PurgePlan) = error("unexpected")
         override suspend fun getEntry(id: String) = error("unexpected")
         override suspend fun createEntry(draft: EntryDraftInput) = error("unexpected")
         override suspend fun updateEntry(id: String, expectedRevision: Long, draft: EntryDraftInput) = error("unexpected")

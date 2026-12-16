@@ -1,5 +1,8 @@
 package dev.localdiary.app.data.repo
 
+import dev.localdiary.app.domain.model.PurgePlan
+import dev.localdiary.app.domain.model.TrashItem
+import dev.localdiary.app.domain.model.TrashResult
 import dev.localdiary.app.domain.model.Entry
 import dev.localdiary.app.domain.model.EntryDraftInput
 import dev.localdiary.app.domain.model.EntrySummary
@@ -26,6 +29,13 @@ interface DiaryRepository {
     suspend fun activeTags(): List<String>
     suspend fun places(): List<String>
     suspend fun setFavorite(id: String, revision: Long, value: Boolean): Boolean
+
+    suspend fun trash(id: String, revision: Long): TrashResult
+    suspend fun trashed(limit: Int): List<TrashItem>
+    suspend fun trashedEntry(id: String): Entry?
+    suspend fun restore(id: String, revision: Long): TrashResult
+    suspend fun planPurge(sourceId: String?): PurgePlan
+    suspend fun purge(plan: PurgePlan): TrashResult
 
     suspend fun getEntry(id: String): Entry?
 

@@ -54,6 +54,7 @@ fun DiaryRoots(
     onWrite: (LocalDate?) -> Unit,
     onSearch: () -> Unit,
     onOpenDrafts: () -> Unit,
+    onOpenTrash: () -> Unit,
     onOpenTurnLab: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(Root.HOME) }
@@ -72,12 +73,13 @@ fun DiaryRoots(
                             onRetry = home::refresh, onLoadMore = home::loadMore,
                             onOpenEntry = onOpenEntry, onWrite = { onWrite(null) },
                             onSearch = onSearch, onFavorites = { tab = Root.FAVORITES },
+                            onOpenTrash = onOpenTrash,
                             onOpenDrafts = onOpenDrafts, onOpenTurnLab = onOpenTurnLab,
                         )
                     }
                     Root.CALENDAR -> CalendarRoute(repository, clockProvider, onOpenEntry, onWrite)
                     Root.FAVORITES -> ResultsRoute(repository, favorites = true, onOpen = onOpenEntry)
-                    Root.ME -> PersonalPage(onOpenDrafts, { tab = Root.FAVORITES }, onSearch)
+                    Root.ME -> PersonalPage(onOpenDrafts, { tab = Root.FAVORITES }, onSearch, onOpenTrash)
                     Root.WRITE -> Unit
                 }
             }
@@ -116,7 +118,7 @@ fun DiaryRoots(
 }
 
 @Composable
-private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -> Unit) {
+private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -> Unit, trash: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(InkDimens.pagePadding())) {
         Text(stringResource(R.string.my_diary), style = InkType.wordmark, color = Ink.colors.ink)
         Spacer(Modifier.height(12.dp))
@@ -135,6 +137,7 @@ private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -
         Link(R.drawable.ic_pen, R.string.home_drafts, drafts)
         Link(R.drawable.ic_heart, R.string.favorites, favorites)
         Link(R.drawable.ic_search, R.string.search, search)
+        Link(R.drawable.ic_trash, R.string.trash_title, trash)
     }
 }
 

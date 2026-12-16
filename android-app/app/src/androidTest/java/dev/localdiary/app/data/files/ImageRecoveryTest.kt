@@ -29,7 +29,7 @@ class ImageRecoveryTest {
     @Test fun reopenAtEachBoundary() = runBlocking {
         val pause = args.getString("pauseImageAt")
         val verify = args.getString("verifyImageAt")
-        val points = listOf("moved", "inserting", "removing", "unlinked")
+        val points = listOf("moved", "inserting", "removing", "unlinked", "purging", "purged")
         for (point in points) {
             if ((pause ?: verify ?: point) != point) continue
             if (verify == null) {
@@ -60,6 +60,14 @@ class ImageRecoveryTest {
                                 if (point == "inserting") interrupt()
                                 db.documentImageDao().insert(testImage("existing", 0, image.asset.sha256))
                             }
+                            if (point == "purging" || point == "purged") {
+                                check(db.documentDao().trash("existing", 1, 2000) == 1)
+                                db.withTransaction {
+                                    check(db.documentDao().purge("existing", 2) == 1)
+                                    if (point == "purging") interrupt()
+                                }
+                                interrupt()
+                            }
                             db.withTransaction {
                                 db.documentImageDao().deleteImages("existing")
                                 if (point == "removing") interrupt()
@@ -78,12 +86,14 @@ class ImageRecoveryTest {
                 if (verify != null) assertEquals(point, File(root, "ready").readText())
                 val store = AssetStore(root, root)
                 store.recover(reopened, gate)
-                assertEquals("body-existing", reopened.documentDao().getById("existing")!!.body)
+                val entry = reopened.documentDao().getById("existing")
+                if (point == "purged") assertNull(entry) else assertEquals("body-existing", entry!!.body)
+                if (point == "purging") assertEquals(2000L, entry!!.deletedMs)
                 val links = reopened.documentImageDao().imagesOf("existing")
                 val files = File(root, "assets").walk().filter { it.isFile }.toList()
                 assertTrue(reopened.assetDao().orphanAssets().isEmpty())
                 assertTrue(File(root, "staging").listFiles().orEmpty().isEmpty())
-                if (point == "removing") {
+                if (point == "removing" || point == "purging") {
                     assertEquals(links.single().sha256, files.single().digest())
                     assertNotNull(store.load(links.single().sha256, 64, false))
                 } else {

@@ -2,7 +2,7 @@ package dev.localdiary.app.domain.model
 
 import java.time.LocalDate
 
-/** A formal, non-deleted entry as shown by the timeline and detail screens. */
+/** Formal entry content. Active and trash reads are separate repository operations. */
 data class Entry(
     val id: String,
     val diaryDate: LocalDate,

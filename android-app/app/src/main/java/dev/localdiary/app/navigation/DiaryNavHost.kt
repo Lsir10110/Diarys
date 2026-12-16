@@ -17,6 +17,7 @@ import dev.localdiary.app.feature.editor.EditorRoute
 import dev.localdiary.app.feature.reader.TurnLabScreen
 import dev.localdiary.app.feature.review.DiaryRoots
 import dev.localdiary.app.feature.review.SearchRoute
+import dev.localdiary.app.feature.trash.TrashRoute
 
 @Composable
 fun DiaryNavHost(
@@ -38,6 +39,7 @@ fun DiaryNavHost(
                 onOpenEntry = { entryId -> navController.navigate(Routes.detail(entryId)) },
                 onWrite = { date -> navController.navigate(Routes.editor(date = date?.toString())) },
                 onSearch = { navController.navigate(Routes.SEARCH) },
+                onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
             )
@@ -46,6 +48,9 @@ fun DiaryNavHost(
             SearchRoute(repository,
                 onBack = { navController.popBackStack() },
                 onOpen = { navController.navigate(Routes.detail(it)) })
+        }
+        composable(Routes.TRASH) {
+            TrashRoute(repository, clockProvider) { navController.popBackStack() }
         }
         composable(Routes.DRAFTS) {
             DraftsRoute(

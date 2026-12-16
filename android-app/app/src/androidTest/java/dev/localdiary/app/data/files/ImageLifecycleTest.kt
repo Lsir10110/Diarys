@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.localdiary.app.core.SystemClockProvider
 import dev.localdiary.app.core.WriteGate
 import dev.localdiary.app.data.db.DiaryDb
+import dev.localdiary.app.data.db.testAnchor
 import dev.localdiary.app.data.db.testBook
 import dev.localdiary.app.data.repo.RoomDiaryRepository
 import dev.localdiary.app.domain.model.*
@@ -188,6 +189,74 @@ class ImageLifecycleTest {
         assertFalse(copy.exists())
         assertNull(db.assetDao().getById(hash))
         assertFalse(File(root, "thumb/$hash").exists())
+    }
+
+    @Test fun purgePreservesBookCopiesUntilLastReferenceIsGone() = runBlocking {
+        val hash = (attach(picture(Color.GREEN)) as ImageAttachResult.Added).hash
+        assertTrue(repo.commitDraft(id, 1) is DraftCommitResult.Success)
+        val rev = repo.getEntry(id)!!.revision
+        for (book in listOf("first", "second")) {
+            db.bookDao().insert(testBook(book))
+            db.documentDao().chapter("chapter-$book", book, 0, id, rev, 1000)
+            db.documentImageDao().copyImages("chapter-$book", id)
+            db.anchorDao().insert(testAnchor(book))
+        }
+        assertEquals(TrashResult.SUCCESS, repo.trash(id, rev))
+        store.recover(db, gate)
+        assertEquals(hash, repo.trashedEntry(id)!!.images.single())
+        assertEquals(TrashResult.SUCCESS, repo.restore(id, rev + 1))
+        assertEquals(TrashResult.SUCCESS, repo.trash(id, rev + 2))
+        val plan = repo.planPurge(id)
+        assertEquals(2, plan.books.size)
+        assertEquals(TrashResult.SUCCESS, repo.purge(plan))
+        assertNull(db.documentDao().getById(id))
+        for (book in listOf("first", "second")) {
+            assertNotNull(db.anchorDao().get(book, "PROGRESS"))
+            assertEquals(hash, db.documentImageDao().imagesOf("chapter-$book").single().sha256)
+            assertEquals(hash, store.original(hash).digest())
+            assertNotNull(store.load(hash, 48, true))
+            db.openHelper.writableDatabase.execSQL("DELETE FROM book WHERE id=?", arrayOf(book))
+            store.recover(db, gate)
+        }
+        assertFalse(store.original(hash).exists())
+        assertFalse(File(root, "thumb/$hash").exists())
+        assertNull(db.assetDao().getById(hash))
+    }
+
+    @Test fun committedPurgeSurvivesFailedCleanupAndStartupRetriesIt() = runBlocking {
+        val hash = (attach(picture(Color.BLUE)) as ImageAttachResult.Added).hash
+        assertTrue(repo.commitDraft(id, 1) is DraftCommitResult.Success)
+        assertEquals(TrashResult.SUCCESS, repo.trash(id, repo.getEntry(id)!!.revision))
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER fail_gc BEFORE DELETE ON asset
+            BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+        assertEquals(TrashResult.SUCCESS, repo.purge(repo.planPurge(id)))
+        assertNull(repo.trashedEntry(id))
+        assertTrue(store.original(hash).isFile)
+        sql.execSQL("DROP TRIGGER fail_gc")
+        store.recover(db, gate)
+        assertFalse(store.original(hash).exists())
+        assertNull(db.assetDao().getById(hash))
+    }
+
+    @Test fun clearReclaimsMultipleBatchesExceptSharedDraftImage() = runBlocking {
+        val hashes = (0..51).map { i ->
+            val entry = UUID.randomUUID().toString()
+            val bytes = picture(Color.rgb(i % 8 * 30, i / 8 * 30, 0))
+            val result = repo.attachImage(entry, 0, blank) { bytes.inputStream() } as ImageAttachResult.Added
+            assertTrue(repo.commitDraft(entry, 1) is DraftCommitResult.Success)
+            assertEquals(TrashResult.SUCCESS, repo.trash(entry, repo.getEntry(entry)!!.revision))
+            result.hash
+        }
+        assertEquals(52, hashes.distinct().size)
+        assertEquals(hashes.first(), (attach(picture(Color.BLACK)) as ImageAttachResult.Added).hash)
+        assertNotNull(store.load(hashes.last(), 48, true))
+        assertEquals(TrashResult.SUCCESS, repo.purge(repo.planPurge(null)))
+        assertEquals(listOf(hashes.first()), hashes.filter { store.original(it).isFile })
+        assertTrue(db.assetDao().orphanAssets().isEmpty())
+        assertFalse(File(root, "thumb/${hashes.last()}").exists())
+        assertEquals(DraftDiscardResult.Success, repo.discardDraft(id, 1))
+        assertFalse(store.original(hashes.first()).exists())
     }
 
     @Test fun neverOverwritesConflictingBytesAtDigestPath() = runBlocking {

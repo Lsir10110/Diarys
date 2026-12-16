@@ -1,5 +1,8 @@
 package dev.localdiary.app.data.db.dao
 
+import dev.localdiary.app.domain.model.RetainedBook
+import dev.localdiary.app.domain.model.TrashItem
+import dev.localdiary.app.domain.model.TrashVersion
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -117,6 +120,41 @@ interface DocumentDao {
         WHERE kind='DRAFT' AND draft_of=:id AND base_revision=:rev
     """)
     suspend fun advanceDraftBase(id: String, rev: Long): Int
+
+    @Query("""
+        SELECT id,revision,diary_date AS date,minute,title,deleted_ms AS deletedMs,favorite,
+         substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196,8197,
+            8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,
+         (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+        FROM document d WHERE kind='ENTRY' AND deleted_ms IS NOT NULL
+        ORDER BY deleted_ms DESC,id DESC LIMIT :limit
+    """)
+    suspend fun trashed(limit: Int): List<TrashItem>
+
+    @Query("""
+        SELECT id,revision FROM document WHERE kind='ENTRY' AND deleted_ms IS NOT NULL
+        AND (:sourceId IS NULL OR id=:sourceId) ORDER BY id
+    """)
+    suspend fun trashVersions(sourceId: String?): List<TrashVersion>
+
+    @Query("""
+        SELECT b.id,b.title,count(*) AS copies,min(c.ordinal)+1 AS firstChapter
+        FROM book b JOIN document c ON c.book_id=b.id
+        JOIN document e ON c.source_id=e.id
+        WHERE c.kind='CHAPTER' AND e.kind='ENTRY' AND e.deleted_ms IS NOT NULL
+        AND (:sourceId IS NULL OR e.id=:sourceId)
+        GROUP BY b.id,b.title,b.created_ms ORDER BY b.created_ms DESC,b.id DESC
+    """)
+    suspend fun retainedBooks(sourceId: String?): List<RetainedBook>
+
+    @Query("""
+        SELECT DISTINCT i.sha256 FROM document_image i JOIN document e ON e.id=i.document_id
+        WHERE e.kind='ENTRY' AND e.deleted_ms IS NOT NULL AND (:sourceId IS NULL OR e.id=:sourceId)
+    """)
+    suspend fun trashHashes(sourceId: String?): List<String>
+
+    @Query("DELETE FROM document WHERE kind='ENTRY' AND deleted_ms IS NOT NULL")
+    suspend fun emptyTrash(): Int
 
     @Query(
         """

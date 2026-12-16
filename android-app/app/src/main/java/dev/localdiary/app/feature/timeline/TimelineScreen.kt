@@ -94,6 +94,7 @@ fun TimelineScreen(
     onSearch: () -> Unit = {},
     onFavorites: () -> Unit = {},
     onOpenDrafts: () -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
 ) {
     var today by remember(clockProvider) { mutableStateOf(clockProvider.today()) }
@@ -142,6 +143,7 @@ fun TimelineScreen(
                     today = today,
                     compactHeight = compactHeight,
                     narrow = narrow,
+                    onOpenTrash = onOpenTrash,
                     onSearch = onSearch.takeIf { state.items.isNotEmpty() },
                     onFavorites = onFavorites,
                     onOpenDrafts = onOpenDrafts,
@@ -497,6 +499,7 @@ private fun HomeHero(
     today: LocalDate,
     compactHeight: Boolean,
     narrow: Boolean,
+    onOpenTrash: () -> Unit,
     onSearch: (() -> Unit)?,
     onFavorites: () -> Unit,
     onOpenDrafts: () -> Unit,
@@ -534,7 +537,12 @@ private fun HomeHero(
                 TextButton(onClick = onOpenDrafts) {
                     Text(stringResource(R.string.home_drafts), style = InkType.chip, color = colors.muted)
                 }
-                if (onSearch != null) {
+                if (onSearch == null) {
+                    IconButton(onOpenTrash) {
+                        Icon(painterResource(R.drawable.ic_trash), stringResource(R.string.trash_title),
+                            Modifier.size(22.dp), tint = colors.muted)
+                    }
+                } else {
                     IconButton(onSearch) {
                         Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search),
                             Modifier.size(22.dp), tint = colors.ink)

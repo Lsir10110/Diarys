@@ -28,6 +28,9 @@ import dev.localdiary.app.domain.model.DraftDiscardResult
 import dev.localdiary.app.domain.model.DraftSaveResult
 import dev.localdiary.app.domain.model.DraftSnapshot
 import dev.localdiary.app.domain.model.DraftSummary
+import dev.localdiary.app.domain.model.PurgePlan
+import dev.localdiary.app.domain.model.TrashItem
+import dev.localdiary.app.domain.model.TrashResult
 import dev.localdiary.app.domain.model.Entry
 import dev.localdiary.app.domain.model.EntryDraftInput
 import dev.localdiary.app.domain.model.EntryField
@@ -94,9 +97,18 @@ class RoomDiaryRepository(
             }
         }
 
-    override suspend fun getEntry(id: String): Entry? = db.withTransaction {
+    override suspend fun trashed(limit: Int): List<TrashItem> {
+        require(limit > 0)
+        return documents.trashed(limit)
+    }
+
+    override suspend fun getEntry(id: String) = readEntry(id, deleted = false)
+
+    override suspend fun trashedEntry(id: String) = readEntry(id, deleted = true)
+
+    private suspend fun readEntry(id: String, deleted: Boolean): Entry? = db.withTransaction {
         val entity = documents.getById(id) ?: return@withTransaction null
-        if (entity.kind != KIND_ENTRY || entity.deletedMs != null || entity.draftOf != null) {
+        if (entity.kind != KIND_ENTRY || (entity.deletedMs != null) != deleted || entity.draftOf != null) {
             return@withTransaction null
         }
         val date = DiaryDates.parseDate(entity.diaryDate) ?: return@withTransaction null
@@ -116,6 +128,53 @@ class RoomDiaryRepository(
             tags = tagDao.tagsOf(id),
             images = imageDao.imagesOf(id).map { it.sha256 },
         )
+    }
+
+    private suspend fun changeTrash(action: suspend () -> TrashResult): TrashResult = try {
+        writeGate.withLock(action)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        TrashResult.FAILED
+    }
+
+    override suspend fun trash(id: String, revision: Long) = changeTrash {
+        db.withTransaction {
+            val rows = documents.trash(id, revision, clockProvider.now().toEpochMilli())
+            when {
+                rows == 1 -> TrashResult.SUCCESS
+                documents.getDraftForEntry(id) != null -> TrashResult.HAS_DRAFT
+                else -> TrashResult.CHANGED
+            }
+        }
+    }
+
+    override suspend fun restore(id: String, revision: Long) = changeTrash {
+        db.withTransaction {
+            val rows = documents.restore(id, revision, clockProvider.now().toEpochMilli())
+            if (rows == 1) TrashResult.SUCCESS else TrashResult.CHANGED
+        }
+    }
+
+    private suspend fun currentPlan(sourceId: String?) = PurgePlan(
+        sourceId, documents.trashVersions(sourceId), documents.retainedBooks(sourceId),
+    )
+
+    override suspend fun planPurge(sourceId: String?) = db.withTransaction { currentPlan(sourceId) }
+
+    override suspend fun purge(plan: PurgePlan) = changeTrash {
+        val removed = db.withTransaction {
+            // A new arrival, restore/re-delete, or even a book rename invalidates confirmation.
+            if (plan.versions.isEmpty() || plan != currentPlan(plan.sourceId)) return@withTransaction null
+            val candidates = documents.trashHashes(plan.sourceId)
+            val rows = if (plan.sourceId == null) documents.emptyTrash()
+                else documents.purge(plan.sourceId, plan.versions.single().revision)
+            check(rows == plan.versions.size)
+            candidates
+        } ?: return@changeTrash TrashResult.CHANGED
+        // Never touch files until the delete has committed. Retain the write gate through GC.
+        reclaim(removed)
+        TrashResult.SUCCESS
     }
 
     override suspend fun createEntry(draft: EntryDraftInput): SaveEntryResult {
@@ -374,7 +433,7 @@ class RoomDiaryRepository(
     // A failed maintenance pass must not turn an acknowledged save into a failed write.
     private suspend fun reclaim(hashes: List<String>) {
         try {
-            store?.reclaimLocked(db, hashes)
+            for (batch in hashes.chunked(50)) store?.reclaimLocked(db, batch)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

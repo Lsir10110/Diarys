@@ -34,6 +34,15 @@ WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND revision=:rev
 -- name: restore
 UPDATE document SET deleted_ms=NULL,updated_ms=:now,revision=revision+1
 WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NOT NULL AND revision=:rev;
+-- name: trashVersions
+SELECT id,revision FROM document WHERE kind='ENTRY' AND deleted_ms IS NOT NULL
+ AND (:sourceId IS NULL OR id=:sourceId) ORDER BY id;
+-- name: retainedBooks
+SELECT b.id,b.title,count(*) AS copies,min(c.ordinal)+1 AS firstChapter
+FROM book b JOIN document c ON c.book_id=b.id JOIN document e ON c.source_id=e.id
+WHERE c.kind='CHAPTER' AND e.kind='ENTRY' AND e.deleted_ms IS NOT NULL
+ AND (:sourceId IS NULL OR e.id=:sourceId)
+GROUP BY b.id,b.title,b.created_ms ORDER BY b.created_ms DESC,b.id DESC;
 -- name: purge
 DELETE FROM document WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NOT NULL AND revision=:rev;
 -- name: orphanAssets

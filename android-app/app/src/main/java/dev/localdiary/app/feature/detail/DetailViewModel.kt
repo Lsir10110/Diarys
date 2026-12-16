@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.domain.model.TrashResult
 import dev.localdiary.app.domain.model.Entry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -20,6 +21,8 @@ data class DetailUiState(
     val entry: Entry? = null,
     val savingFavorite: Boolean = false,
     val favoriteError: Boolean = false,
+    val moving: Boolean = false,
+    val moveResult: TrashResult? = null,
     val missing: Boolean = false,
     val error: Boolean = false,
 )
@@ -39,7 +42,7 @@ class DetailViewModel(
     fun toggleFavorite() {
         val current = state.value
         val entry = current.entry ?: return
-        if (current.savingFavorite || current.loading || current.error) return
+        if (current.moving || current.moveResult != null || current.savingFavorite || current.loading || current.error) return
         loadJob?.cancel()
         _state.update { it.copy(savingFavorite = true, favoriteError = false) }
         viewModelScope.launch {
@@ -54,10 +57,26 @@ class DetailViewModel(
         }
     }
 
+    fun moveToTrash(revision: Long) {
+        val current = state.value
+        if (current.savingFavorite || current.moving || current.moveResult != null) return
+        loadJob?.cancel()
+        _state.update { it.copy(moving = true) }
+        viewModelScope.launch {
+            val result = repository.trash(entryId, revision)
+            _state.update { it.copy(moving = false, moveResult = result) }
+        }
+    }
+
+    fun dismissMoveResult() {
+        _state.update { it.copy(moveResult = null) }
+    }
+
     fun refresh() = refresh(favoriteError = false, afterWrite = false)
 
     private fun refresh(favoriteError: Boolean, afterWrite: Boolean) {
-        if (state.value.savingFavorite && !afterWrite) return
+        if (state.value.moving || state.value.moveResult != null ||
+            (state.value.savingFavorite && !afterWrite)) return
         _state.update {
             it.copy(
                 loading = it.entry == null,

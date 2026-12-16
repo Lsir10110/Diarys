@@ -1,8 +1,18 @@
 package dev.localdiary.app.feature.detail
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import dev.localdiary.app.domain.model.TrashResult
+import dev.localdiary.app.domain.model.Entry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -65,7 +75,54 @@ fun DetailRoute(
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+    var pending by remember { mutableStateOf<Entry?>(null) }
+    val context = LocalContext.current
+    val result = state.moveResult
+    BackHandler(state.moving) { }
+    LaunchedEffect(result) {
+        if (result == TrashResult.SUCCESS || result == TrashResult.CHANGED) {
+            Toast.makeText(context, if (result == TrashResult.SUCCESS) R.string.trash_moved
+                else R.string.detail_missing_title, Toast.LENGTH_SHORT).show()
+            onBack()
+        }
+    }
+    pending?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            containerColor = Ink.colors.background,
+            title = { Text(stringResource(R.string.trash_ask), style = InkType.sectionHeading) },
+            text = { Text(stringResource(R.string.trash_explain), color = Ink.colors.muted) },
+            confirmButton = {
+                TextButton({
+                    pending = null
+                    viewModel.moveToTrash(entry.revision)
+                }) { Text(stringResource(R.string.trash_accept), color = Ink.colors.accent) }
+            },
+            dismissButton = {
+                TextButton({ pending = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
+    if (result == TrashResult.HAS_DRAFT || result == TrashResult.FAILED) {
+        val blocked = result == TrashResult.HAS_DRAFT
+        AlertDialog(
+            onDismissRequest = viewModel::dismissMoveResult,
+            containerColor = Ink.colors.background,
+            title = { Text(stringResource(if (blocked) R.string.trash_has_draft else R.string.trash_failed)) },
+            text = { Text(stringResource(if (blocked) R.string.trash_handle_draft else R.string.trash_retry)) },
+            confirmButton = {
+                TextButton({
+                    viewModel.dismissMoveResult()
+                    if (blocked) onEdit(entryId) else viewModel.refresh()
+                }) { Text(stringResource(if (blocked) R.string.trash_open_draft else R.string.trash_reload)) }
+            },
+            dismissButton = {
+                TextButton(viewModel::dismissMoveResult) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     DetailScreen(
+        onTrash = { pending = it },
         state = state,
         onBack = onBack,
         onEdit = onEdit,
@@ -83,6 +140,7 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
     onFavorite: () -> Unit = {},
+    onTrash: (Entry) -> Unit,
 ) {
     val colors = Ink.colors
     val entry = state.entry
@@ -104,10 +162,11 @@ fun DetailScreen(
     ) {
         DiaryTopBar(
             title = toolbarTitle,
+            backEnabled = !state.moving,
             onBack = onBack,
             actions = {
                 if (entry != null && !state.error) {
-                    IconButton(onClick = onFavorite, enabled = !state.savingFavorite) {
+                    IconButton(onClick = onFavorite, enabled = !state.savingFavorite && !state.moving) {
                         Icon(
                             painterResource(if (entry.favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart),
                             stringResource(if (entry.favorite) R.string.unfavorite else R.string.favorite),
@@ -167,6 +226,7 @@ fun DetailScreen(
                     state = state,
                     entry = entry,
                     onEdit = onEdit,
+                    onTrash = onTrash,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -177,115 +237,27 @@ fun DetailScreen(
 @Composable
 private fun DetailContent(
     state: DetailUiState,
-    entry: dev.localdiary.app.domain.model.Entry,
+    entry: Entry,
+    onTrash: (Entry) -> Unit,
     onEdit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
-    val weekdayChars = stringResource(R.string.weekday_chars)
-    val weekday = weekdayChars[entry.diaryDate.dayOfWeek.value - 1]
-    val horizontalPadding = InkDimens.pagePadding()
     Column(modifier = modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = horizontalPadding),
+        EntryBody(entry, Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = InkDimens.pagePadding(), vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.height(8.dp))
-            if (entry.title.trim().isNotEmpty()) {
-                Text(
-                    text = entry.title.trim(),
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 27.sp,
-                        lineHeight = 40.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = colors.ink,
-                )
-                Spacer(Modifier.height(10.dp))
+            IconButton({ onTrash(entry) }, enabled = !state.savingFavorite && !state.moving) {
+                if (state.moving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(painterResource(R.drawable.ic_trash), stringResource(R.string.trash_move),
+                    Modifier.size(22.dp), tint = colors.muted)
             }
-            Text(
-                text = stringResource(
-                    R.string.detail_date,
-                    entry.diaryDate.year,
-                    entry.diaryDate.monthValue,
-                    entry.diaryDate.dayOfMonth,
-                    weekday,
-                ),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                ),
-                color = colors.muted,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = DiaryDates.formatMinute(entry.minute),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                    ),
-                    color = colors.muted,
-                )
-                EntryRules.moodLabel(entry.mood)?.let { mood ->
-                    Text(
-                        text = " · $mood",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp,
-                        ),
-                        color = colors.muted,
-                    )
-                }
-                entry.place?.trim()?.takeIf { it.isNotEmpty() }?.let { place ->
-                    Text(
-                        text = " · $place",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp,
-                        ),
-                        color = colors.muted,
-                    )
-                }
-            }
-            if (entry.tags.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text(entry.tags.joinToString("   ") { "#$it" }, style = InkType.chip, color = colors.primary)
-            }
-            Spacer(Modifier.height(22.dp))
-            if (entry.body.isNotEmpty()) {
-                Text(
-                    text = entry.body,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 17.sp,
-                        lineHeight = 34.sp,
-                    ),
-                    color = colors.ink,
-                )
-            }
-            DiaryPhotos(entry.images)
-            if (!entry.favorite && entry.mood == null && entry.place == null) {
-                Spacer(Modifier.height(24.dp))
-            }
-            Spacer(Modifier.height(24.dp))
-            if (state.loading) {
-                Text(
-                    text = stringResource(R.string.detail_loading),
-                    style = InkType.emptyBody,
-                    color = colors.muted,
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 12.dp),
-        ) {
             Button(
                 onClick = { onEdit(entry.id) },
+                enabled = !state.moving && !state.savingFavorite,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = InkDimens.primaryButtonMinHeight),
@@ -308,6 +280,94 @@ private fun DetailContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun EntryBody(entry: Entry, modifier: Modifier = Modifier) {
+    val colors = Ink.colors
+    val weekdayChars = stringResource(R.string.weekday_chars)
+    val weekday = weekdayChars[entry.diaryDate.dayOfWeek.value - 1]
+    val horizontalPadding = InkDimens.pagePadding()
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = horizontalPadding)) {
+        Spacer(Modifier.height(8.dp))
+        if (entry.title.trim().isNotEmpty()) {
+            Text(
+                text = entry.title.trim(),
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = 27.sp,
+                    lineHeight = 40.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colors.ink,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        Text(
+            text = stringResource(
+                R.string.detail_date,
+                entry.diaryDate.year,
+                entry.diaryDate.monthValue,
+                entry.diaryDate.dayOfMonth,
+                weekday,
+            ),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            ),
+            color = colors.muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = DiaryDates.formatMinute(entry.minute),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                ),
+                color = colors.muted,
+            )
+            EntryRules.moodLabel(entry.mood)?.let { mood ->
+                Text(
+                    text = " · $mood",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    color = colors.muted,
+                )
+            }
+            entry.place?.trim()?.takeIf { it.isNotEmpty() }?.let { place ->
+                Text(
+                    text = " · $place",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    color = colors.muted,
+                )
+            }
+        }
+        if (entry.tags.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(entry.tags.joinToString("   ") { "#$it" }, style = InkType.chip, color = colors.primary)
+        }
+        Spacer(Modifier.height(22.dp))
+        if (entry.body.isNotEmpty()) {
+            Text(
+                text = entry.body,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 17.sp,
+                    lineHeight = 34.sp,
+                ),
+                color = colors.ink,
+            )
+        }
+        DiaryPhotos(entry.images)
+        if (!entry.favorite && entry.mood == null && entry.place == null) {
+            Spacer(Modifier.height(24.dp))
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
