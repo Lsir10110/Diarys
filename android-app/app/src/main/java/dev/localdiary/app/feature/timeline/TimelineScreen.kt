@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +67,7 @@ import kotlinx.coroutines.launch
 fun TimelineScreen(
     clockProvider: ClockProvider,
     modifier: Modifier = Modifier,
+    onOpenTurnLab: () -> Unit = {},
 ) {
     val today = remember(clockProvider) { clockProvider.today() }
     val colors = Ink.colors
@@ -125,6 +127,7 @@ fun TimelineScreen(
                 EmptyGuide(
                     onWriteFirst = onPendingAction,
                     onRestore = onPendingAction,
+                    onOpenTurnLab = onOpenTurnLab,
                 )
             }
         }
@@ -296,6 +299,7 @@ private fun TodayDate(
 private fun EmptyGuide(
     onWriteFirst: () -> Unit,
     onRestore: () -> Unit,
+    onOpenTurnLab: () -> Unit,
 ) {
     val colors = Ink.colors
     Column(
@@ -332,6 +336,14 @@ private fun EmptyGuide(
             contentColor = colors.ink,
             onClick = onRestore,
         )
+        Spacer(Modifier.height(10.dp))
+        TextButton(onClick = onOpenTurnLab) {
+            Text(
+                text = "翻页试验（T03）",
+                style = InkType.chip,
+                color = colors.muted,
+            )
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dev.localdiary.app.AppContainer
+import dev.localdiary.app.feature.reader.TurnLabScreen
 import dev.localdiary.app.feature.timeline.TimelineScreen
 
 @Composable
@@ -20,7 +21,13 @@ fun DiaryNavHost(
         modifier = modifier,
     ) {
         composable(Routes.HOME) {
-            TimelineScreen(clockProvider = container.clockProvider)
+            TimelineScreen(
+                clockProvider = container.clockProvider,
+                onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
+            )
+        }
+        composable(Routes.TURN_LAB) {
+            TurnLabScreen(onBack = { navController.popBackStack() })
         }
     }
 }
