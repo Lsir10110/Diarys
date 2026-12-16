@@ -21,6 +21,7 @@ import dev.localdiary.app.data.db.entity.DocumentTagEntity
 import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.domain.EntryRules
+import dev.localdiary.app.domain.MetadataRules
 import dev.localdiary.app.domain.model.Draft
 import dev.localdiary.app.domain.model.DraftCommitResult
 import dev.localdiary.app.domain.model.DraftDiscardResult
@@ -36,6 +37,8 @@ import dev.localdiary.app.domain.model.EntryValidationResult
 import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.SaveEntryResult
 import dev.localdiary.app.domain.model.TimelineCursor
+import dev.localdiary.app.domain.model.EntryQuery
+import java.time.YearMonth
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -63,6 +66,34 @@ class RoomDiaryRepository(
             beforeId = cursor?.id,
         ).map { it.toSummary() }
 
+    override suspend fun search(query: EntryQuery, skip: Int): List<EntrySummary> {
+        val text = query.text.trim()
+        require(skip >= 0 && MetadataRules.validLine(text, MetadataRules.MAX_QUERY))
+        return documents.search(query.favorite, query.tag, query.mood, text, skip, query.place,
+            query.day?.let(DiaryDates::formatDate)).map { it.toSummary() }
+    }
+
+    override suspend fun month(month: YearMonth): Map<LocalDate, Int> {
+        require(month.year in 1..9999)
+        val rows = if (month == YearMonth.from(DiaryDates.MAX_DATE)) documents.lastMonth()
+        else documents.month(month.atDay(1).toString(), month.plusMonths(1).atDay(1).toString())
+        return rows.associate { LocalDate.parse(it.diaryDate) to it.total }
+    }
+
+    override suspend fun activeTags() = tagDao.activeTags()
+    override suspend fun places() = documents.places()
+
+    override suspend fun setFavorite(id: String, revision: Long, value: Boolean): Boolean =
+        writeGate.withLock {
+            db.withTransaction {
+                if (documents.favorite(id, revision, value, clockProvider.now().toEpochMilli()) != 1) {
+                    return@withTransaction false
+                }
+                documents.advanceDraftBase(id, revision)
+                true
+            }
+        }
+
     override suspend fun getEntry(id: String): Entry? = db.withTransaction {
         val entity = documents.getById(id) ?: return@withTransaction null
         if (entity.kind != KIND_ENTRY || entity.deletedMs != null || entity.draftOf != null) {
@@ -82,6 +113,7 @@ class RoomDiaryRepository(
             createdMs = entity.createdMs,
             updatedMs = entity.updatedMs,
             revision = entity.revision,
+            tags = tagDao.tagsOf(id),
             images = imageDao.imagesOf(id).map { it.sha256 },
         )
     }
@@ -453,7 +485,8 @@ class RoomDiaryRepository(
     private suspend fun validateDraft(draft: DocumentEntity): EntryValidationResult {
         val date = DiaryDates.parseDate(draft.diaryDate)
         val images = imageDao.imagesOf(draft.id)
-        if (date == null || !DraftRules.validImages(images.map { it.sha256 }) ||
+        if (date == null || !MetadataRules.valid(draft.mood, draft.place, tagDao.tagsOf(draft.id)) ||
+            !DraftRules.validImages(images.map { it.sha256 }) ||
             images.withIndex().any { (position, image) -> image.position != position }
         ) return EntryValidationResult.Invalid(EntryValidationError.InvalidCharacters(EntryField.CONTENT))
         if (store != null && images.any { image ->

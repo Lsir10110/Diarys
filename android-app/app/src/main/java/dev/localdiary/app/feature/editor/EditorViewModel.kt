@@ -20,6 +20,7 @@ import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.domain.EntryRules
+import dev.localdiary.app.domain.MetadataRules
 import dev.localdiary.app.domain.model.Draft
 import dev.localdiary.app.domain.model.ImageAttachResult
 import dev.localdiary.app.domain.model.ImageIssue
@@ -157,6 +158,9 @@ class EditorViewModel(
         }
     }
 
+    private data class Metadata(val mood: String?, val place: String?, val tags: List<String>)
+    private fun EditorUiState.metadata() = Metadata(mood, place, tags)
+    private lateinit var initialMetadata: Metadata
     private var initialImages = emptyList<String>()
     private var pendingSelection = emptyList<ImageSource>()
     private var failedSelection = emptyList<ImageSource>()
@@ -235,6 +239,7 @@ class EditorViewModel(
         titleState.setTextAndPlaceCursorAtEnd(draft.title)
         bodyState.setTextAndPlaceCursorAtEnd(draft.body)
         if (!askResume) handle?.set("activeDraft", draft.id)
+        initialMetadata = Metadata(draft.mood, draft.place, draft.tags)
         initialImages = draft.images
         initialTitle = draft.title
         initialBody = draft.body
@@ -327,17 +332,14 @@ class EditorViewModel(
         val dateText: String,
         val timeText: String,
         val zoneId: String,
+        val metadata: Metadata,
         val titleComposing: Boolean,
         val bodyComposing: Boolean,
     )
 
-    private data class ContentKey(
-        val title: String,
-        val body: String,
-        val dateText: String,
-        val timeText: String,
-        val zoneId: String,
-    )
+    private data class ContentKey(val title: String, val body: String, val fields: Fields)
+
+    private data class Fields(val date: String, val time: String, val zone: String, val metadata: Metadata)
 
     private data class TextSnapshot(
         val title: String,
@@ -354,6 +356,7 @@ class EditorViewModel(
             dateText = st.dateText,
             timeText = st.timeText,
             zoneId = st.zoneId,
+            metadata = st.metadata(),
             titleComposing = titleState.composition != null,
             bodyComposing = bodyState.composition != null,
         )
@@ -369,28 +372,23 @@ class EditorViewModel(
             )
         }
         val metadataFlow = _state
-            .map { Triple(it.dateText, it.timeText, it.zoneId) }
+            .map { Fields(it.dateText, it.timeText, it.zoneId, it.metadata()) }
             .distinctUntilChanged()
-        var lastContent = ContentKey(initialTitle, initialBody, initialDateText, initialTimeText, initialZoneId)
+        var lastContent = ContentKey(initialTitle, initialBody,
+            Fields(initialDateText, initialTimeText, initialZoneId, initialMetadata))
         var wasComposing = false
-        combine(textFlow, metadataFlow) { text, metadata ->
-            ObservedText(
+        combine(textFlow, metadataFlow) { text, fields -> text to fields }.collect { (text, fields) ->
+            val observed = ObservedText(
                 title = text.title,
                 body = text.body,
-                dateText = metadata.first,
-                timeText = metadata.second,
-                zoneId = metadata.third,
+                dateText = fields.date,
+                timeText = fields.time,
+                zoneId = fields.zone,
+                metadata = fields.metadata,
                 titleComposing = text.titleComposing,
                 bodyComposing = text.bodyComposing,
             )
-        }.collect { observed ->
-            val content = ContentKey(
-                observed.title,
-                observed.body,
-                observed.dateText,
-                observed.timeText,
-                observed.zoneId,
-            )
+            val content = ContentKey(text.title, text.body, fields)
             val changed = content != lastContent
             val composing = observed.titleComposing || observed.bodyComposing
             val st = _state.value
@@ -439,6 +437,7 @@ class EditorViewModel(
             observed.dateText != initialDateText ||
             observed.timeText != initialTimeText ||
             observed.zoneId != initialZoneId ||
+            observed.metadata != initialMetadata ||
             _state.value.images != initialImages
 
     private sealed interface SnapshotParse {
@@ -461,9 +460,9 @@ class EditorViewModel(
                 zoneId = observed.zoneId,
                 draftOf = st.draftOf,
                 baseRevision = st.baseRevision,
-                mood = st.mood,
-                place = st.place,
-                tags = st.tags,
+                mood = observed.metadata.mood,
+                place = observed.metadata.place,
+                tags = observed.metadata.tags,
                 images = st.images,
             ),
         )
@@ -790,6 +789,16 @@ class EditorViewModel(
     }
 
     // The date/time dialogs own partial input. Only a confirmed value enters the save queue.
+    fun onMetadataChange(mood: String?, place: String?, tags: List<String>) {
+        val st = _state.value
+        if (st.loading || st.completing || st.imageBusy || st.waitingImages > 0 || st.resumePrompt ||
+            st.savedEntryId != null || sessionClosed) return
+        val cleaned = MetadataRules.place(place)
+        val sorted = MetadataRules.sortedTags(tags)
+        if (!MetadataRules.valid(mood, cleaned, sorted)) return
+        _state.update { it.copy(mood = mood, place = cleaned, tags = sorted, error = null) }
+    }
+
     fun onDateChange(value: String) {
         val date = DiaryDates.parseDate(value) ?: return
         val st = _state.value

@@ -13,8 +13,13 @@ SELECT diary_date,count(*) AS total FROM document
 WHERE kind='ENTRY' AND deleted_ms IS NULL AND diary_date>=:lo AND diary_date<:hi
 GROUP BY diary_date ORDER BY diary_date;
 -- name: search
-SELECT id,diary_date,minute,title,substr(body,1,96) AS preview FROM document d
+SELECT id,diary_date,minute,title,substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
+    8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,mood,favorite,
+ (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+FROM document d
 WHERE kind='ENTRY' AND deleted_ms IS NULL
+ AND (:day IS NULL OR diary_date=:day)
+ AND (:place IS NULL OR place=:place)
  AND (:onlyFav=0 OR favorite=1)
  AND (:tag IS NULL OR EXISTS(SELECT 1 FROM document_tag WHERE document_id=d.id AND tag=:tag))
  AND (:mood IS NULL OR mood=:mood)

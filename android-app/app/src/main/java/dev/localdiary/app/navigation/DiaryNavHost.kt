@@ -7,17 +7,22 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import dev.localdiary.app.AppContainer
+import dev.localdiary.app.core.ClockProvider
+import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.feature.editor.EditorSessions
 import dev.localdiary.app.BuildConfig
 import dev.localdiary.app.feature.detail.DetailRoute
 import dev.localdiary.app.feature.drafts.DraftsRoute
 import dev.localdiary.app.feature.editor.EditorRoute
 import dev.localdiary.app.feature.reader.TurnLabScreen
-import dev.localdiary.app.feature.timeline.TimelineRoute
+import dev.localdiary.app.feature.review.DiaryRoots
+import dev.localdiary.app.feature.review.SearchRoute
 
 @Composable
 fun DiaryNavHost(
-    container: AppContainer,
+    repository: DiaryRepository,
+    clockProvider: ClockProvider,
+    sessions: EditorSessions,
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
@@ -27,19 +32,25 @@ fun DiaryNavHost(
         modifier = modifier,
     ) {
         composable(Routes.HOME) {
-            TimelineRoute(
-                repository = container.diaryRepository,
-                clockProvider = container.clockProvider,
+            DiaryRoots(
+                repository = repository,
+                clockProvider = clockProvider,
                 onOpenEntry = { entryId -> navController.navigate(Routes.detail(entryId)) },
-                onWrite = { navController.navigate(Routes.editor()) },
+                onWrite = { date -> navController.navigate(Routes.editor(date = date?.toString())) },
+                onSearch = { navController.navigate(Routes.SEARCH) },
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
             )
         }
+        composable(Routes.SEARCH) {
+            SearchRoute(repository,
+                onBack = { navController.popBackStack() },
+                onOpen = { navController.navigate(Routes.detail(it)) })
+        }
         composable(Routes.DRAFTS) {
             DraftsRoute(
-                repository = container.diaryRepository,
-                clockProvider = container.clockProvider,
+                repository = repository,
+                clockProvider = clockProvider,
                 onBack = { navController.popBackStack() },
                 onOpenDraft = { draftId ->
                     navController.navigate(Routes.editor(draftId = draftId))
@@ -56,7 +67,7 @@ fun DiaryNavHost(
         ) { backStackEntry ->
             val entryId = backStackEntry.arguments?.getString("entryId").orEmpty()
             DetailRoute(
-                repository = container.diaryRepository,
+                repository = repository,
                 entryId = entryId,
                 onBack = { navController.popBackStack() },
                 onEdit = {
@@ -92,19 +103,19 @@ fun DiaryNavHost(
             val draftId = backStackEntry.arguments?.getString("draftId")?.takeIf { it.isNotBlank() }
             val date = backStackEntry.arguments?.getString("date")?.takeIf { it.isNotBlank() }
             EditorRoute(
-                repository = container.diaryRepository,
-                clockProvider = container.clockProvider,
+                repository = repository,
+                clockProvider = clockProvider,
                 entryId = entryId,
                 draftId = draftId,
                 initialDate = date,
-                sessions = container.editorSessions,
+                sessions = sessions,
                 onBack = { navController.popBackStack() },
                 onOpenEntry = { originalId ->
                     navController.navigate(Routes.detail(originalId))
                 },
                 onSaved = { savedId ->
                     navController.navigate(Routes.detail(savedId)) {
-                        popUpTo(Routes.HOME)
+                        popUpTo(Routes.EDITOR) { inclusive = true }
                         launchSingleTop = true
                     }
                 },

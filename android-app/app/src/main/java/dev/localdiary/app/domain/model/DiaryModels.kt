@@ -17,6 +17,16 @@ data class Entry(
     val updatedMs: Long,
     val revision: Long,
     val images: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+)
+
+data class EntryQuery(
+    val text: String = "",
+    val favorite: Boolean = false,
+    val tag: String? = null,
+    val mood: String? = null,
+    val place: String? = null,
+    val day: LocalDate? = null,
 )
 
 /** Lightweight projection for the timeline. */

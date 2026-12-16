@@ -4,6 +4,7 @@ import android.net.Uri
 
 object Routes {
     const val HOME = "home"
+    const val SEARCH = "search"
     const val DRAFTS = "drafts"
     const val TURN_LAB = "turn_lab"
     const val DETAIL = "detail/{entryId}"

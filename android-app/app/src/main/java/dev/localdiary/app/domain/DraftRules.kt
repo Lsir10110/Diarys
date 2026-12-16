@@ -13,7 +13,11 @@ object DraftRules {
         images.size <= MAX_IMAGES && images.distinct().size == images.size && images.all(digest::matches)
 
     fun normalize(snapshot: DraftSnapshot): DraftSnapshot =
-        snapshot.copy(body = EntryRules.normalizeLineEndings(snapshot.body))
+        snapshot.copy(
+            body = EntryRules.normalizeLineEndings(snapshot.body),
+            place = MetadataRules.place(snapshot.place),
+            tags = MetadataRules.sortedTags(snapshot.tags),
+        )
 
     fun validationError(snapshot: DraftSnapshot): EntryValidationError? {
         val title = snapshot.title
@@ -33,7 +37,8 @@ object DraftRules {
         if (body.contains('\u0000') || EntryRules.hasUnpairedSurrogate(body)) {
             return EntryValidationError.InvalidCharacters(EntryField.BODY)
         }
-        if (!validImages(snapshot.images) || snapshot.diaryDate !in DiaryDates.MIN_DATE..DiaryDates.MAX_DATE ||
+        if (!MetadataRules.valid(snapshot.mood, snapshot.place, snapshot.tags) ||
+            !validImages(snapshot.images) || snapshot.diaryDate !in DiaryDates.MIN_DATE..DiaryDates.MAX_DATE ||
             snapshot.minute !in 0..1439 ||
             snapshot.zoneId.isBlank()
         ) {

@@ -185,7 +185,7 @@ def run():
     require(len(second)==1 and second[0]["id"]==uid(1),"cursor")
     require(runq("month",lo="2026-12-01",hi="2027-01-01").fetchone()["total"]==2,"month")
     for term in ("渡口","100%","散步","杭州"):
-        rows=runq("search",q=term,onlyFav=1,tag="散步",mood="CALM",skip=0).fetchall()
+        rows=runq("search",q=term,onlyFav=1,tag="散步",mood="CALM",skip=0,day="2026-12-15",place="杭州").fetchall()
         require(len(rows)==1 and rows[0]["id"]==uid(1),"search")
     print("PASS 3/5 | timeline, cursor, month, search, tags, favorite")
     require(runq("trash",id=uid(2),rev=1,now=NOW).rowcount==0,"draft guard")

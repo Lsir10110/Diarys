@@ -28,19 +28,6 @@ data class MonthCount(
     val total: Int,
 )
 
-data class SearchItem(
-    @ColumnInfo(name = "id")
-    val id: String,
-    @ColumnInfo(name = "diary_date")
-    val diaryDate: String,
-    @ColumnInfo(name = "minute")
-    val minute: Int,
-    @ColumnInfo(name = "title")
-    val title: String,
-    @ColumnInfo(name = "preview")
-    val preview: String,
-)
-
 data class DraftListItem(
     @ColumnInfo(name = "id")
     val id: String,

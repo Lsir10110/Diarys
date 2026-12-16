@@ -8,6 +8,12 @@ import dev.localdiary.app.data.db.entity.DocumentTagEntity
 
 @Dao
 interface DocumentTagDao {
+    @Query("""
+        SELECT DISTINCT t.tag FROM document_tag t JOIN document d ON d.id=t.document_id
+        WHERE d.kind='ENTRY' AND d.deleted_ms IS NULL ORDER BY t.tag
+    """)
+    suspend fun activeTags(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(tag: DocumentTagEntity)
 

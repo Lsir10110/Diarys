@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -64,13 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.localdiary.app.R
 import dev.localdiary.app.ui.components.DiaryThumbnail
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.today
-import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.EntryRules
 import dev.localdiary.app.domain.model.EntrySummary
@@ -86,32 +83,6 @@ import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 @Composable
-fun TimelineRoute(
-    repository: DiaryRepository,
-    clockProvider: ClockProvider,
-    onOpenEntry: (String) -> Unit,
-    onWrite: () -> Unit,
-    onOpenDrafts: () -> Unit,
-    onOpenTurnLab: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val viewModel: TimelineViewModel = viewModel(factory = TimelineViewModel.factory(repository))
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
-    TimelineScreen(
-        state = state,
-        clockProvider = clockProvider,
-        onRetry = viewModel::refresh,
-        onLoadMore = viewModel::loadMore,
-        onOpenEntry = onOpenEntry,
-        onWrite = onWrite,
-        onOpenDrafts = onOpenDrafts,
-        onOpenTurnLab = onOpenTurnLab,
-        modifier = modifier,
-    )
-}
-
-@Composable
 fun TimelineScreen(
     state: TimelineUiState,
     clockProvider: ClockProvider,
@@ -120,6 +91,8 @@ fun TimelineScreen(
     onLoadMore: () -> Unit = {},
     onOpenEntry: (String) -> Unit = {},
     onWrite: () -> Unit = {},
+    onSearch: () -> Unit = {},
+    onFavorites: () -> Unit = {},
     onOpenDrafts: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
 ) {
@@ -162,13 +135,15 @@ fun TimelineScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
         ) {
             item(key = "hero") {
                 HomeHero(
                     today = today,
                     compactHeight = compactHeight,
                     narrow = narrow,
+                    onSearch = onSearch.takeIf { state.items.isNotEmpty() },
+                    onFavorites = onFavorites,
                     onOpenDrafts = onOpenDrafts,
                 )
             }
@@ -270,28 +245,6 @@ fun TimelineScreen(
             }
         }
 
-        if (!state.loading && !state.error && state.items.isNotEmpty()) {
-            Surface(
-                onClick = onWrite,
-                shape = CircleShape,
-                color = colors.accent,
-                contentColor = colors.onAccent,
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(20.dp)
-                    .size(53.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_feather),
-                        contentDescription = stringResource(R.string.timeline_write_content_description),
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-        }
-
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -302,7 +255,7 @@ fun TimelineScreen(
 }
 
 @Composable
-private fun TimelineLoadingPanel(modifier: Modifier = Modifier) {
+internal fun TimelineLoadingPanel(modifier: Modifier = Modifier) {
     val colors = Ink.colors
     Column(
         modifier = modifier.padding(vertical = 48.dp),
@@ -323,7 +276,7 @@ private fun TimelineLoadingPanel(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TimelineErrorPanel(
+internal fun TimelineErrorPanel(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -362,7 +315,7 @@ private fun TimelineErrorPanel(
 }
 
 @Composable
-private fun TimelineFooter(
+internal fun TimelineFooter(
     state: TimelineUiState,
     onLoadMore: () -> Unit,
 ) {
@@ -421,7 +374,7 @@ private fun TimelineFooter(
 }
 
 @Composable
-private fun EntryRow(
+internal fun EntryRow(
     entry: EntrySummary,
     onClick: () -> Unit,
 ) {
@@ -544,6 +497,8 @@ private fun HomeHero(
     today: LocalDate,
     compactHeight: Boolean,
     narrow: Boolean,
+    onSearch: (() -> Unit)?,
+    onFavorites: () -> Unit,
     onOpenDrafts: () -> Unit,
 ) {
     val colors = Ink.colors
@@ -575,15 +530,20 @@ private fun HomeHero(
                 .padding(start = InkDimens.contentPadding, end = 12.dp),
         ) {
             Wordmark(modifier = Modifier.align(Alignment.CenterStart))
-            TextButton(
-                onClick = onOpenDrafts,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                Text(
-                    text = stringResource(R.string.home_drafts),
-                    style = InkType.chip,
-                    color = colors.muted,
-                )
+            Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpenDrafts) {
+                    Text(stringResource(R.string.home_drafts), style = InkType.chip, color = colors.muted)
+                }
+                if (onSearch != null) {
+                    IconButton(onSearch) {
+                        Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search),
+                            Modifier.size(22.dp), tint = colors.ink)
+                    }
+                    IconButton(onFavorites) {
+                        Icon(painterResource(R.drawable.ic_heart), stringResource(R.string.favorites),
+                            Modifier.size(22.dp), tint = colors.ink)
+                    }
+                }
             }
         }
         TodayDate(

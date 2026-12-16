@@ -585,7 +585,7 @@ class DiaryDaoBaselineTest {
         anchors.insert(testAnchor("book-1", "BOOKMARK", 0))
     }
 
-    private fun searchIds(rows: List<dev.localdiary.app.data.db.dao.SearchItem>): List<String> =
+    private fun searchIds(rows: List<dev.localdiary.app.data.db.dao.TimelineItem>): List<String> =
         rows.map { it.id }
 
     private suspend fun assertConstraint(expected: String, block: suspend () -> Unit) {

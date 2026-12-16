@@ -28,7 +28,6 @@
     <string name="detail_missing_caption">这篇日记可能已被删除或移动。</string>
     <string name="detail_error">日记加载失败</string>
     <string name="detail_date">%1$d 年 %2$d 月 %3$d 日 · 周%4$s</string>
-    <string name="detail_favorite">已收藏</string>
 
     <string name="editor_title_new">写日记</string>
     <string name="editor_title_edit">编辑日记</string>
@@ -114,4 +113,37 @@
     <string name="photo_skip">跳过这张</string>
     <string name="photo_processing">正在添加图片 %1$d / %2$d</string>
     <string name="photo_commit_failed">有图片缺失，请先检查备份或移除缺图。</string>
+
+    <string name="favorite">收藏日记</string>
+    <string name="unfavorite">取消收藏</string>
+    <string name="favorite_failed">收藏状态未能更新，请确认内容后重试</string>
+    <string name="favorites">收藏</string>
+    <string name="my_diary">我的</string>
+    <string name="local_only">日记与照片只保存在这台设备上</string>
+    <string name="mood">心情</string>
+    <string name="place">地点</string>
+    <string name="tags">标签</string>
+    <string name="place_hint">手填地点</string>
+    <string name="tag_hint">输入一个标签</string>
+    <string name="place_error">请填写不超过 80 个单元的单行地点</string>
+    <string name="tag_error">最多 10 个标签，每个标签限单行、24 个单元</string>
+    <string name="add_tag">添加标签</string>
+    <string name="remove_tag">移除标签 %1$s</string>
+    <string name="clear_value">清空</string>
+    <string name="search">搜索</string>
+    <string name="search_hint">搜索标题、正文、地点或标签</string>
+    <string name="search_error">请填写不超过 100 个单元的单行关键词</string>
+    <string name="search_clear">清空筛选</string>
+    <string name="no_results">没有找到相关日记</string>
+    <string name="no_favorites">还没有收藏的日记</string>
+    <string name="no_options">还没有可选的%1$s</string>
+    <string name="calendar">日历</string>
+    <string name="today">今天</string>
+    <string name="calendar_month">%1$d 年 %2$d 月</string>
+    <string name="month_before">上个月</string>
+    <string name="month_after">下个月</string>
+    <string name="day_count">%1$s，%2$d 篇日记</string>
+    <string name="write_day">写这一天</string>
+    <string name="blank_day">这一天还没有日记</string>
+    <string name="entries_count">%1$d 篇</string>
 </resources>

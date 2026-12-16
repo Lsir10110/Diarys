@@ -14,10 +14,18 @@ import dev.localdiary.app.domain.model.DraftSummary
 import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.ImageSource
 import dev.localdiary.app.domain.model.ImageAttachResult
+import dev.localdiary.app.domain.model.EntryQuery
+import java.time.YearMonth
 import java.time.LocalDate
 
 interface DiaryRepository {
     suspend fun timeline(cursor: TimelineCursor?): List<EntrySummary>
+
+    suspend fun search(query: EntryQuery, skip: Int): List<EntrySummary>
+    suspend fun month(month: YearMonth): Map<LocalDate, Int>
+    suspend fun activeTags(): List<String>
+    suspend fun places(): List<String>
+    suspend fun setFavorite(id: String, revision: Long, value: Boolean): Boolean
 
     suspend fun getEntry(id: String): Entry?
 

@@ -201,6 +201,43 @@ class EditorAndTimelineTest {
         assertEquals("entry", vm.state.value.savedEntryId)
     }
 
+    @Test fun metadataOnlyChangesAutoSaveAndClearingIsNotLostOnImmediateExit() = editor { vm ->
+        vm.onMetadataChange("CALM", " 杭州 ", listOf("日常", "A", "A"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.dirty)
+        assertEquals("杭州", repo.snapshots.single().place)
+        assertEquals(listOf("A", "日常"), repo.snapshots.single().tags)
+        vm.onMetadataChange(null, null, emptyList())
+        vm.requestExit()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.exitNow)
+        assertEquals(null, repo.snapshots.last().place)
+        assertEquals(null, repo.snapshots.last().mood)
+        assertTrue(repo.snapshots.last().tags.isEmpty())
+    }
+
+    @Test fun queryDebouncesAndLateResultCannotReplaceNewerFilters() = runTest(dispatcher) {
+        val vm = TimelineViewModel(repo, EntryQuery())
+        try {
+            vm.filter(EntryQuery("skipped"))
+            advanceTimeBy(150)
+            vm.filter(EntryQuery("slow"))
+            advanceTimeBy(210)
+            assertEquals(listOf("slow"), repo.queries)
+            vm.filter(EntryQuery("new", favorite = true))
+            advanceTimeBy(250)
+            assertEquals("new", vm.state.value.items.single().id)
+            advanceUntilIdle()
+            assertEquals("new", vm.state.value.items.single().id)
+            vm.filter(EntryQuery("a".repeat(101)))
+            advanceUntilIdle()
+            assertEquals(listOf("slow", "new"), repo.queries)
+            assertTrue(vm.state.value.items.isEmpty())
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     @Test fun refreshAndOldCursorCannotSkipMiddlePage() = runTest(dispatcher) {
         val vm = TimelineViewModel(repo)
         try {
@@ -212,6 +249,7 @@ class EditorAndTimelineTest {
             vm.refresh()
             vm.loadMore()
             advanceUntilIdle()
+            assertEquals(60, vm.state.value.items.size)
             assertFalse(vm.state.value.endReached)
             repeat(2) {
                 vm.loadMore()
@@ -276,6 +314,16 @@ class EditorAndTimelineTest {
 
         override suspend fun openDraft(entryId: String?, date: LocalDate) = error("unexpected")
         override suspend fun drafts() = error("unexpected")
+        override suspend fun month(month: java.time.YearMonth) = error("unexpected")
+        override suspend fun activeTags() = error("unexpected")
+        override suspend fun places() = error("unexpected")
+        override suspend fun setFavorite(id: String, revision: Long, value: Boolean) = error("unexpected")
+        val queries = mutableListOf<String>()
+        override suspend fun search(query: EntryQuery, skip: Int): List<EntrySummary> {
+            queries.add(query.text)
+            if (query.text == "slow") withContext(NonCancellable) { delay(1000) }
+            return listOf(EntrySummary(query.text, date, 5, "", "", null, false, null))
+        }
         override suspend fun getEntry(id: String) = error("unexpected")
         override suspend fun createEntry(draft: EntryDraftInput) = error("unexpected")
         override suspend fun updateEntry(id: String, expectedRevision: Long, draft: EntryDraftInput) = error("unexpected")

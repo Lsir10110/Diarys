@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,7 +69,8 @@ fun DetailRoute(
         state = state,
         onBack = onBack,
         onEdit = onEdit,
-        onRetry = viewModel::refresh,
+        onRetry = { viewModel.refresh() },
+        onFavorite = viewModel::toggleFavorite,
         modifier = modifier,
     )
 }
@@ -80,6 +82,7 @@ fun DetailScreen(
     onEdit: (String) -> Unit,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
+    onFavorite: () -> Unit = {},
 ) {
     val colors = Ink.colors
     val entry = state.entry
@@ -103,18 +106,22 @@ fun DetailScreen(
             title = toolbarTitle,
             onBack = onBack,
             actions = {
-                if (entry?.favorite == true) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_heart),
-                        contentDescription = stringResource(R.string.detail_favorite),
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .size(22.dp),
-                        tint = colors.accent,
-                    )
+                if (entry != null && !state.error) {
+                    IconButton(onClick = onFavorite, enabled = !state.savingFavorite) {
+                        Icon(
+                            painterResource(if (entry.favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart),
+                            stringResource(if (entry.favorite) R.string.unfavorite else R.string.favorite),
+                            Modifier.size(22.dp),
+                            tint = if (entry.favorite) colors.accent else colors.primary,
+                        )
+                    }
                 }
             },
         )
+        if (state.favoriteError) {
+            Text(stringResource(R.string.favorite_failed), Modifier.padding(horizontal = 22.dp),
+                style = InkType.chip, color = colors.accent)
+        }
         when {
             state.error -> {
                 DetailMessage(
@@ -243,6 +250,10 @@ private fun DetailContent(
                         color = colors.muted,
                     )
                 }
+            }
+            if (entry.tags.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(entry.tags.joinToString("   ") { "#$it" }, style = InkType.chip, color = colors.primary)
             }
             Spacer(Modifier.height(22.dp))
             if (entry.body.isNotEmpty()) {

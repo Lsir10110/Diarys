@@ -81,7 +81,7 @@ object EntryRules {
         return false
     }
 
-    private fun hasSingleLineForbidden(text: String): Boolean =
+    fun hasSingleLineForbidden(text: String): Boolean =
         text.any { it == '\n' || it == '\r' || it == '\t' || it == '\u0000' }
 
     /** List title: non-blank title, else the first non-blank body line, else 图片日记. */

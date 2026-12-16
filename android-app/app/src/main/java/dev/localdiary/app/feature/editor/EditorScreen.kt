@@ -136,6 +136,7 @@ fun EditorRoute(
         bodyState = viewModel.bodyState,
         titleInputTransformation = viewModel.titleInputTransformation,
         bodyInputTransformation = viewModel.bodyInputTransformation,
+        onMetadata = viewModel::onMetadataChange,
         onPick = viewModel::requestPicker,
         onMove = viewModel::moveImage,
         onRemove = viewModel::removeImage,
@@ -166,6 +167,7 @@ fun EditorScreen(
     bodyState: TextFieldState,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
+    onMetadata: (String?, String?, List<String>) -> Unit,
     onPick: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
@@ -303,6 +305,7 @@ fun EditorScreen(
                     bodyState = bodyState,
                     titleInputTransformation = titleInputTransformation,
                     bodyInputTransformation = bodyInputTransformation,
+                    onMetadata = onMetadata,
                     onPick = onPick,
                     onMove = onMove,
                     onRemove = onRemove,
@@ -463,6 +466,7 @@ private fun EditorForm(
     bodyState: TextFieldState,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
+    onMetadata: (String?, String?, List<String>) -> Unit,
     onPick: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
@@ -534,6 +538,12 @@ private fun EditorForm(
                 }, enabled = inputEnabled, modifier = Modifier.testTag("editor_time")) {
                     Text(state.timeText, style = InkType.chip, color = colors.muted)
                 }
+            }
+            val details = listOfNotNull(EntryRules.moodLabel(state.mood), state.place) +
+                state.tags.map { "#$it" }
+            if (details.isNotEmpty()) {
+                Text(details.joinToString("  ·  "), style = InkType.chip.copy(lineHeight = 21.sp),
+                    color = colors.primary, modifier = Modifier.padding(bottom = 8.dp))
             }
             Box(
                 modifier = Modifier
@@ -616,6 +626,19 @@ private fun EditorForm(
                     Icon(painterResource(R.drawable.ic_photo), stringResource(R.string.photo_add),
                         Modifier.size(22.dp), tint = if (state.images.size < DraftRules.MAX_IMAGES) colors.primary else colors.muted)
                 }
+                MetadataTools(state, inputEnabled) {
+                    focusManager.clearFocus()
+                    dialog = it
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    stringResource(R.string.editor_words, state.bodyLength),
+                    style = InkType.chip,
+                    color = colors.muted,
+                    modifier = Modifier.widthIn(max = 116.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 val status = when {
                     state.processingCount > 0 -> stringResource(R.string.photo_processing, state.processingIndex, state.processingCount)
                     state.imageBusy -> stringResource(R.string.editor_status_saving)
@@ -632,12 +655,6 @@ private fun EditorForm(
                         Text(stringResource(R.string.action_retry), color = colors.primary)
                     }
                 }
-                Text(
-                    stringResource(R.string.editor_words, state.bodyLength),
-                    style = InkType.chip,
-                    color = colors.muted,
-                    modifier = Modifier.widthIn(max = 116.dp),
-                )
             }
             if (bodyState.text.length >= EntryRules.MAX_BODY_LENGTH - 100 ||
                 state.error == EditorError.BODY_TOO_LONG
@@ -647,7 +664,12 @@ private fun EditorForm(
             }
         }
     }
-    if (dialog != null) {
+    if (dialog in listOf("mood", "place", "tags")) {
+        EntryMetadataDialog(requireNotNull(dialog), state, { dialog = null }) { mood, place, tags ->
+            onMetadata(mood, place, tags)
+            dialog = null
+        }
+    } else if (dialog != null) {
         val isDate = dialog == "date"
         MetadataDialog(
             isDate = isDate,
@@ -662,7 +684,7 @@ private fun EditorForm(
 }
 
 @Composable
-private fun MetadataDialog(isDate: Boolean, initial: String, onCancel: () -> Unit, onConfirm: (String) -> Unit) {
+internal fun MetadataDialog(isDate: Boolean, initial: String, onCancel: () -> Unit, onConfirm: (String) -> Unit) {
     var value by rememberSaveable(initial, isDate) { mutableStateOf(initial) }
     val valid = if (isDate) DiaryDates.parseDate(value) != null else DiaryDates.parseMinute(value) != null
     val label = stringResource(if (isDate) R.string.editor_date_label else R.string.editor_time_label)
@@ -707,7 +729,7 @@ private fun editorStatusText(state: EditorUiState, zone: ZoneId): String? = when
 }
 
 @Composable
-private fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
+internal fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = Ink.colors.ink,
     unfocusedTextColor = Ink.colors.ink,
     disabledTextColor = Ink.colors.ink.copy(alpha = 0.6f),

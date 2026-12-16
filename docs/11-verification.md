@@ -389,3 +389,28 @@ Gradle 的依赖缓存按仓库 URL 关联。本项目通过镜像 init 脚本�
 ### 剩余风险
 
 未在实体手机、厂商云相册离线模式、真实低存储或突然断电下验证。极限像素、输出超过 16 MiB 的缩小重试及不同厂商损坏图片解码行为仍需补充设备样本。只有已经写入草稿的图片可在进程终止后恢复，未处理的选择需要重选。T06 未提供整库备份、换机和恢复界面。
+
+## T07 日历、元数据、搜索、收藏与返回位置
+
+2026-12-16，基于 T06 的 dd610e7。使用全新隔离的 API 26、36 x86_64 模拟器和合成数据。沿用 Room v2，未新增依赖。Release 合并清单保持关闭系统备份，无网络、定位或广泛媒体读取权限。
+
+### 复现及结果
+
+在项目根目录执行 `python docs/tools/check.py`，数据契约 5/5 通过。进入 android-app 后执行下列命令。Windows 上出现过旧构建进程占用 classes.jar，停止旧 Gradle 守护进程后重新构建通过。
+
+~~~powershell
+.\gradlew.bat --offline --max-workers=2 "-Pkotlin.compiler.execution.strategy=in-process" :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+~~~
+
+Debug、AndroidTest、Release 构建通过。JVM 39/39。Lint 0 错误、8 条既有警告、1 条提示。仅在空白测试设备安装 Debug 及 AndroidTest 包，分别指定序列号运行 `adb -s <serial> shell am instrument -w dev.localdiary.app.debug.test/androidx.test.runner.AndroidJUnitRunner`。EmptyHomeTest 会清空调试库。API 26 和 API 36 分别通过 48/48。API 26 另实际操作写作、收藏、返回首页、切换日历及搜索并检查截图。
+
+| 场景 | 验证结果 |
+|---|---|
+| A04 分页与返回 | 同日同分钟 65 篇，三页顺序一致，草稿、章节、回收记录不进入日期列表与计数。刷新保留此前加载范围。搜索第二页编辑标题后回到原条目，关键词保留。 |
+| A05 日历 | 跨 2027、2028 年切月，选择空白的 2028-02-29，填入标题、心情、地点、标签后完成，返回当天计数为 1。切换根标签保留选中日。注入上海与檀香山时区的测试时钟，原日期计数不变。另测 0001 年 1 月、9999 年 12 月。 |
+| A12 搜索 | 验证标题、正文、地点、标签，含渡口、100%、下划线、ASCII 大小写。界面叠加收藏、心情、精确标签、地点，取消收藏后退出详情，零结果与清空正常。JVM 模拟慢旧查询晚于新查询返回，旧结果未覆盖新条件。 |
+| 草稿和收藏 | 单独修改、清空、立即退出、恢复、重复井号、NFC、标签排序及长度边界。收藏只前推匹配的草稿基准，旧冲突未绕过。用触发器阻止基准更新时，收藏与版本一起回滚。 |
+
+### 搜索耗时与未验证项
+
+DraftRepositoryTest 在内存 Room 库写入 1 万篇短文，按无命中词扫描，预热 3 次后采样 30 次，计时不含输入防抖。API 26 的中位数 60 ms、P95 67 ms，API 36 的中位数 57 ms、P95 137 ms。这是模拟器 Debug 测量。未执行实体机 Release 磁盘库性能验收、真实系统切换时区或中文输入法组合测试。搜索条件由当前页面的 ViewModel 持有，进程被终止后需重新输入。窄屏、大字号及 TalkBack 留待 A24 专项验证。

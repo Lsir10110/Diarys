@@ -20,6 +20,10 @@ import dev.localdiary.app.domain.model.EntryField
 import dev.localdiary.app.domain.model.EntryValidationError
 import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.SaveEntryResult
+import dev.localdiary.app.data.db.testEntry
+import dev.localdiary.app.data.db.testBook
+import dev.localdiary.app.domain.model.EntryQuery
+import java.time.YearMonth
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -363,6 +367,88 @@ class DraftRepositoryTest {
     fun textAfterLongBlankPrefixDoesNotBecomeAnImageTitle() = runBlocking {
         repository.createEntry(input("", "\n".repeat(110) + "清晨"))
         assertEquals("清晨", repository.timeline(null).single().preview)
+    }
+
+    @Test fun calendarAndSearchOnlySeeLiveEntriesWithExactFiltersAndLiteralText() = runBlocking {
+        val leap = LocalDate.of(2028, 2, 29)
+        val docs = database.documentDao()
+        val rows = (1..65).map { testEntry("id-$it", diaryDate = leap.toString()) }
+        docs.insertAll(rows)
+        docs.insert(testEntry("trash", diaryDate = leap.toString(), deletedMs = 99, place = "已删"))
+        docs.insert(testEntry("last", diaryDate = "9999-12-31"))
+        docs.insert(testEntry("first", diaryDate = "0001-01-01"))
+        database.bookDao().insert(testBook("book-1"))
+        docs.chapter("copy", "book-1", 0, "id-1", 1, 10)
+        val draft = (repository.openDraft("id-1", leap) as OpenDraftResult.Ready).draft
+        val input = draft.toSnapshot().copy(title = "渡口", body = "100%_Alpha",
+            mood = "SAD", place = "  湖边  ", tags = listOf("Trip", "旅途"))
+        assertTrue(repository.flushDraft(draft.id, 0, input) is DraftSaveResult.Success)
+        assertTrue(repository.activeTags().isEmpty())
+        assertTrue(repository.places().isEmpty())
+        assertTrue(repository.search(EntryQuery("渡口"), 0).isEmpty())
+        assertTrue(repository.setFavorite("id-1", 1, true))
+        assertFalse(repository.setFavorite("id-1", 1, false))
+        assertFalse(repository.setFavorite("trash", 1, true))
+        assertFalse(repository.setFavorite("copy", 1, true))
+        val resumed = (repository.openDraftById(draft.id) as OpenDraftResult.Ready).draft
+        assertEquals(2L, resumed.baseRevision)
+        assertEquals(1L, resumed.revision)
+        assertEquals("湖边", resumed.place)
+        assertEquals("SAD", resumed.mood)
+        assertEquals(input.tags, resumed.tags)
+        assertTrue(repository.flushDraft(draft.id, 1, input) is DraftSaveResult.Success)
+        assertTrue(repository.commitDraft(draft.id, 2) is DraftCommitResult.Success)
+        val saved = repository.getEntry("id-1")!!
+        assertTrue(saved.favorite)
+        assertEquals(input.tags, saved.tags)
+        assertEquals(input.tags, repository.activeTags())
+        assertEquals(listOf("湖边"), repository.places())
+        clock.zoneId = ZoneId.of("Pacific/Honolulu")
+        assertEquals(mapOf(leap to 65), repository.month(YearMonth.from(leap)))
+        assertEquals(1, repository.month(YearMonth.of(9999, 12)).values.single())
+        assertEquals(1, repository.month(YearMonth.of(1, 1)).values.single())
+        val day = EntryQuery(day = leap)
+        assertEquals(rows.map { it.id }.sortedDescending(),
+            listOf(0, 30, 60).flatMap { repository.search(day, it) }.map { it.id })
+        val q = day.copy(favorite = true, tag = "Trip", mood = "SAD", place = "湖边")
+        for (term in listOf(" 渡口 ", "100%", "_", "aLPHA", "湖", "旅途", "trip")) {
+            assertEquals("id-1", repository.search(q.copy(text = term), 0).single().id)
+        }
+        for (wrong in listOf(q.copy(tag = "trip"), q.copy(place = "湖"), q.copy(mood = "CALM"))) {
+            assertTrue(repository.search(wrong, 0).isEmpty())
+        }
+        assertTrue(repository.setFavorite("id-1", saved.revision, false))
+        assertTrue(repository.search(q, 0).isEmpty())
+    }
+
+    @Test fun favoriteCannotRebaseAConflictingEditOrPartiallyCommit() = runBlocking {
+        val docs = database.documentDao()
+        docs.insert(testEntry("source"))
+        val draft = (repository.openDraft("source", date) as OpenDraftResult.Ready).draft
+        repository.flushDraft(draft.id, 0, draft.toSnapshot().copy(body = "编辑中"))
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_base BEFORE UPDATE OF base_revision ON document BEGIN SELECT RAISE(ABORT,'full'); END")
+        assertTrue(runCatching { repository.setFavorite("source", 1, true) }.isFailure)
+        assertFalse(repository.getEntry("source")!!.favorite)
+        sql.execSQL("DROP TRIGGER reject_base")
+        repository.updateEntry("source", 1, input("原文已更新", "新正文"))
+        assertTrue(repository.setFavorite("source", 2, true))
+        assertTrue(repository.commitDraft(draft.id, 1) is DraftCommitResult.Conflict)
+        assertEquals("原文已更新", repository.getEntry("source")!!.title)
+    }
+
+    @Test fun tenThousandEntriesSearchScansAllRowsForAbsentTerm() = runBlocking {
+        val body = "雨停了，沿着河堤走回家。".repeat(16)
+        repeat(50) { batch ->
+            database.documentDao().insertAll(List(200) { testEntry("row-${batch * 200 + it}", body = body) })
+        }
+        val query = EntryQuery("未命中的关键词")
+        repeat(3) { assertTrue(repository.search(query, 0).isEmpty()) }
+        val elapsed = List(30) {
+            kotlin.system.measureTimeMillis { assertTrue(repository.search(query, 0).isEmpty()) }
+        }.sorted()
+        android.util.Log.i("DiarySearchTest", "10000 rows, n=30, median=${elapsed[14]}ms, p95=${elapsed[28]}ms")
+        assertEquals(30, repository.search(EntryQuery("雨停"), 0).size)
     }
 
     private fun input(title: String, body: String) = EntryDraftInput(
