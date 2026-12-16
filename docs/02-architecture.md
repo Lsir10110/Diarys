@@ -12,7 +12,7 @@
 | 构建 | JDK 17，Gradle Wrapper 8.13，AGP 8.13.2，Kotlin 和 Compose 插件 2.3.0，KSP 2.3.4 | 固定插件版本，减少初期构建差异。此处选择独立 Kotlin Android 插件的 AGP 8 配置 |
 | UI | Jetpack Compose BOM 2025.12.00，Material 3，Navigation Compose，单 Activity | 原生输入法、生命周期、Canvas 与语义化操作。阅读器不依赖网页 |
 | 数据 | Room 2.8.4 + 系统 SQLite，协程、Flow，Preferences DataStore | 表关系、事务和迁移放 Room。字号等轻设置与内容分离 |
-| 文件 | ContentResolver、应用私有文件、BitmapFactory、ExifInterface 或平台解码、java.util.zip、kotlinx.serialization | 图片与备份流式处理。无需 HTTP 客户端。API 26 仅用平台 android.media.ExifInterface 即可处理 JPEG 方向 |
+| 文件 | ContentResolver、应用私有文件、BitmapFactory、ExifInterface 或平台解码、java.util.zip、kotlinx.serialization | 图片与备份流式处理。无需 HTTP 客户端。API 26–27 用 AndroidX ExifInterface 1.4.2 读取 JPEG 方向，API 28 起由 ImageDecoder 处理，避免二次旋转 |
 | 依赖组织 | 手工 AppContainer、构造函数注入，单进程 | 数据库、文件仓、写锁全局单例。测试可替换 Clock、磁盘及仓库。后续再评估拆模块 |
 
 [可复制版本目录](android/libs.versions.toml) 提供初始坐标，未在本机解析 Android 依赖。合入模板的 `gradle/libs.versions.toml`，去掉重复别名，保留模板现有 AndroidX Test、JUnit、测试 runner 与工具预览依赖。仓库使用 google()、mavenCentral() 和插件仓库 gradlePluginPortal()。首次下载 SDK 和依赖可联网，应用运行无需联网。依赖完成后缓存并提交 Wrapper 与版本目录，禁止动态版本。
@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material)
     implementation(libs.activity)
+    implementation(libs.exif)
     implementation(libs.lifecycle.ui)
     implementation(libs.lifecycle.vm)
     implementation(libs.nav)

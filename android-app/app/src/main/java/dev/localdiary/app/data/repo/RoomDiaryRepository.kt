@@ -1,6 +1,16 @@
 package dev.localdiary.app.data.repo
 
 import androidx.room.withTransaction
+import dev.localdiary.app.data.files.AssetStore
+import dev.localdiary.app.data.files.digest
+import dev.localdiary.app.data.files.ImageRejected
+import dev.localdiary.app.data.db.entity.AssetEntity
+import dev.localdiary.app.domain.model.ImageAttachResult
+import dev.localdiary.app.domain.model.ImageIssue
+import dev.localdiary.app.domain.model.ImageSource
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.IOException
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.WriteGate
 import dev.localdiary.app.data.db.DiaryDb
@@ -38,6 +48,7 @@ class RoomDiaryRepository(
     database: DiaryDb,
     private val clockProvider: ClockProvider,
     private val writeGate: WriteGate = WriteGate(),
+    private val store: AssetStore? = null,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : DiaryRepository {
     private val db = database
@@ -52,13 +63,13 @@ class RoomDiaryRepository(
             beforeId = cursor?.id,
         ).map { it.toSummary() }
 
-    override suspend fun getEntry(id: String): Entry? {
-        val entity = documents.getById(id) ?: return null
+    override suspend fun getEntry(id: String): Entry? = db.withTransaction {
+        val entity = documents.getById(id) ?: return@withTransaction null
         if (entity.kind != KIND_ENTRY || entity.deletedMs != null || entity.draftOf != null) {
-            return null
+            return@withTransaction null
         }
-        val date = DiaryDates.parseDate(entity.diaryDate) ?: return null
-        return Entry(
+        val date = DiaryDates.parseDate(entity.diaryDate) ?: return@withTransaction null
+        Entry(
             id = entity.id,
             diaryDate = date,
             minute = entity.minute,
@@ -71,6 +82,7 @@ class RoomDiaryRepository(
             createdMs = entity.createdMs,
             updatedMs = entity.updatedMs,
             revision = entity.revision,
+            images = imageDao.imagesOf(id).map { it.sha256 },
         )
     }
 
@@ -261,8 +273,48 @@ class RoomDiaryRepository(
                 preview = EntryRules.previewText(row.preview),
                 updatedMs = row.updatedMs,
                 revision = row.revision,
+                thumb = row.thumb,
             )
         }
+
+    override suspend fun attachImage(
+        draftId: String,
+        expectedRevision: Long,
+        snapshot: DraftSnapshot,
+        source: ImageSource,
+    ): ImageAttachResult {
+        val files = store ?: return ImageAttachResult.Rejected(ImageIssue.WRITE_FAILED)
+        if (snapshot.images.size >= DraftRules.MAX_IMAGES) return ImageAttachResult.Rejected(ImageIssue.LIMIT)
+        val normalized = DraftRules.normalize(snapshot)
+        DraftRules.validationError(normalized)?.let {
+            return ImageAttachResult.SaveFailed(DraftSaveResult.Invalid(it))
+        }
+        return try {
+            files.stage(source) { image ->
+                val hash = image.asset.sha256
+                if (hash in snapshot.images) return@stage ImageAttachResult.Rejected(ImageIssue.DUPLICATE)
+                writeGate.withLock {
+                    currentCoroutineContext().ensureActive()
+                    files.promote(image)
+                    val next = normalized.copy(images = normalized.images + hash)
+                    when (val save = saveLocked(draftId, expectedRevision, next, image.asset)) {
+                        is DraftSaveResult.Success -> ImageAttachResult.Added(hash, save)
+                        else -> ImageAttachResult.SaveFailed(save)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ImageRejected) {
+            ImageAttachResult.Rejected(e.issue)
+        } catch (_: SecurityException) {
+            ImageAttachResult.Rejected(ImageIssue.READ_FAILED)
+        } catch (_: IOException) {
+            ImageAttachResult.Rejected(ImageIssue.READ_FAILED)
+        } catch (_: Exception) {
+            ImageAttachResult.Rejected(ImageIssue.WRITE_FAILED)
+        }
+    }
 
     override suspend fun flushDraft(
         draftId: String,
@@ -273,100 +325,10 @@ class RoomDiaryRepository(
         DraftRules.validationError(normalized)?.let { return DraftSaveResult.Invalid(it) }
         return try {
             writeGate.withLock {
-                db.withTransaction {
-                    val now = clockProvider.now().toEpochMilli()
-                    val existing = documents.getById(draftId)
-                    if (existing == null) {
-                        if (expectedRevision != 0L) {
-                            return@withTransaction DraftSaveResult.NotFound
-                        }
-                        val original = normalized.draftOf?.let { id ->
-                            documents.getById(id)?.takeIf {
-                                it.kind == KIND_ENTRY && it.deletedMs == null && it.draftOf == null
-                            }
-                        }
-                        val forcedStale = normalized.draftOf != null &&
-                            (original == null || original.revision != normalized.baseRevision)
-                        if (original != null && documents.getDraftForEntry(original.id) != null) {
-                            return@withTransaction DraftSaveResult.StaleRevision
-                        }
-                        val entity = DocumentEntity(
-                            id = draftId,
-                            kind = KIND_DRAFT,
-                            diaryDate = DiaryDates.formatDate(normalized.diaryDate),
-                            minute = normalized.minute,
-                            zoneId = normalized.zoneId,
-                            title = normalized.title,
-                            body = normalized.body,
-                            mood = normalized.mood,
-                            place = normalized.place,
-                            favorite = false,
-                            createdMs = now,
-                            updatedMs = now,
-                            revision = 1,
-                            deletedMs = null,
-                            draftOf = original?.id,
-                            baseRevision = normalized.baseRevision.takeIf { original != null },
-                            bookId = null,
-                            ordinal = null,
-                            sourceId = null,
-                        )
-                        documents.insert(entity)
-                        replaceChildren(draftId, normalized.tags, normalized.images)
-                        DraftSaveResult.Success(
-                            revision = 1,
-                            updatedMs = now,
-                            staleBase = forcedStale,
-                            currentUpdatedMs = original?.updatedMs,
-                        )
-                    } else {
-                        if (existing.kind != KIND_DRAFT || existing.deletedMs != null) {
-                            return@withTransaction DraftSaveResult.NotFound
-                        }
-                        if (existing.revision != expectedRevision) {
-                            return@withTransaction DraftSaveResult.StaleRevision
-                        }
-                        val rows = documents.updateDraft(
-                            id = draftId,
-                            date = DiaryDates.formatDate(normalized.diaryDate),
-                            minute = normalized.minute,
-                            zone = normalized.zoneId,
-                            title = normalized.title,
-                            body = normalized.body,
-                            mood = normalized.mood,
-                            place = normalized.place,
-                            now = now,
-                            rev = expectedRevision,
-                        )
-                        if (rows != 1) {
-                            val stillThere = documents.getById(draftId)
-                            return@withTransaction if (stillThere == null ||
-                                stillThere.kind != KIND_DRAFT ||
-                                stillThere.deletedMs != null
-                            ) {
-                                DraftSaveResult.NotFound
-                            } else {
-                                DraftSaveResult.StaleRevision
-                            }
-                        }
-                        replaceChildren(draftId, normalized.tags, normalized.images)
-                        val saved = documents.getById(draftId)
-                            ?: return@withTransaction DraftSaveResult.NotFound
-                        val original = saved.draftOf?.let { id ->
-                            documents.getById(id)?.takeIf {
-                                it.kind == KIND_ENTRY && it.deletedMs == null && it.draftOf == null
-                            }
-                        }
-                        val stale = saved.draftOf != null &&
-                            (original == null || original.revision != saved.baseRevision)
-                        DraftSaveResult.Success(
-                            revision = saved.revision,
-                            updatedMs = saved.updatedMs,
-                            staleBase = stale,
-                            currentUpdatedMs = original?.updatedMs,
-                        )
-                    }
-                }
+                val old = if (store != null && expectedRevision > 0) hashes(draftId) else emptyList()
+                val result = saveLocked(draftId, expectedRevision, normalized)
+                if (result is DraftSaveResult.Success) reclaim(old - normalized.images.toSet())
+                result
             }
         } catch (e: CancellationException) {
             throw e
@@ -375,13 +337,143 @@ class RoomDiaryRepository(
         }
     }
 
+    private suspend fun hashes(id: String) = imageDao.imagesOf(id).map { it.sha256 }
+
+    // A failed maintenance pass must not turn an acknowledged save into a failed write.
+    private suspend fun reclaim(hashes: List<String>) {
+        try {
+            store?.reclaimLocked(db, hashes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Retry at next startup.
+        }
+    }
+
+    private suspend fun saveLocked(
+        draftId: String,
+        expectedRevision: Long,
+        normalized: DraftSnapshot,
+        asset: AssetEntity? = null,
+    ): DraftSaveResult = db.withTransaction {
+        val now = clockProvider.now().toEpochMilli()
+        val existing = documents.getById(draftId)
+        if (existing == null) {
+            if (expectedRevision != 0L) {
+                return@withTransaction DraftSaveResult.NotFound
+            }
+            val original = normalized.draftOf?.let { id ->
+                documents.getById(id)?.takeIf {
+                    it.kind == KIND_ENTRY && it.deletedMs == null && it.draftOf == null
+                }
+            }
+            val forcedStale = normalized.draftOf != null &&
+                (original == null || original.revision != normalized.baseRevision)
+            if (original != null && documents.getDraftForEntry(original.id) != null) {
+                return@withTransaction DraftSaveResult.StaleRevision
+            }
+            val entity = DocumentEntity(
+                id = draftId,
+                kind = KIND_DRAFT,
+                diaryDate = DiaryDates.formatDate(normalized.diaryDate),
+                minute = normalized.minute,
+                zoneId = normalized.zoneId,
+                title = normalized.title,
+                body = normalized.body,
+                mood = normalized.mood,
+                place = normalized.place,
+                favorite = false,
+                createdMs = now,
+                updatedMs = now,
+                revision = 1,
+                deletedMs = null,
+                draftOf = original?.id,
+                baseRevision = normalized.baseRevision.takeIf { original != null },
+                bookId = null,
+                ordinal = null,
+                sourceId = null,
+            )
+            documents.insert(entity)
+            replaceChildren(draftId, normalized.tags, normalized.images, asset)
+            DraftSaveResult.Success(
+                revision = 1,
+                updatedMs = now,
+                staleBase = forcedStale,
+                currentUpdatedMs = original?.updatedMs,
+            )
+        } else {
+            if (existing.kind != KIND_DRAFT || existing.deletedMs != null) {
+                return@withTransaction DraftSaveResult.NotFound
+            }
+            if (existing.revision != expectedRevision) {
+                return@withTransaction DraftSaveResult.StaleRevision
+            }
+            val rows = documents.updateDraft(
+                id = draftId,
+                date = DiaryDates.formatDate(normalized.diaryDate),
+                minute = normalized.minute,
+                zone = normalized.zoneId,
+                title = normalized.title,
+                body = normalized.body,
+                mood = normalized.mood,
+                place = normalized.place,
+                now = now,
+                rev = expectedRevision,
+            )
+            if (rows != 1) {
+                val stillThere = documents.getById(draftId)
+                return@withTransaction if (stillThere == null ||
+                    stillThere.kind != KIND_DRAFT ||
+                    stillThere.deletedMs != null
+                ) {
+                    DraftSaveResult.NotFound
+                } else {
+                    DraftSaveResult.StaleRevision
+                }
+            }
+            replaceChildren(draftId, normalized.tags, normalized.images, asset)
+            val saved = documents.getById(draftId)
+                ?: return@withTransaction DraftSaveResult.NotFound
+            val original = saved.draftOf?.let { id ->
+                documents.getById(id)?.takeIf {
+                    it.kind == KIND_ENTRY && it.deletedMs == null && it.draftOf == null
+                }
+            }
+            val stale = saved.draftOf != null &&
+                (original == null || original.revision != saved.baseRevision)
+            DraftSaveResult.Success(
+                revision = saved.revision,
+                updatedMs = saved.updatedMs,
+                staleBase = stale,
+                currentUpdatedMs = original?.updatedMs,
+            )
+        }
+    }
+
+    private suspend fun validateDraft(draft: DocumentEntity): EntryValidationResult {
+        val date = DiaryDates.parseDate(draft.diaryDate)
+        val images = imageDao.imagesOf(draft.id)
+        if (date == null || !DraftRules.validImages(images.map { it.sha256 }) ||
+            images.withIndex().any { (position, image) -> image.position != position }
+        ) return EntryValidationResult.Invalid(EntryValidationError.InvalidCharacters(EntryField.CONTENT))
+        if (store != null && images.any { image ->
+                val asset = db.assetDao().getById(image.sha256)
+                val file = store.original(image.sha256)
+                asset == null || !file.isFile || !file.canRead() || file.length() != asset.bytes ||
+                    file.digest() != image.sha256
+            }
+        ) return EntryValidationResult.Invalid(EntryValidationError.MissingImage)
+        return EntryRules.validate(draft.title, draft.body, date, draft.minute, draft.zoneId, images.isNotEmpty())
+    }
+
     override suspend fun commitDraft(
         draftId: String,
         expectedRevision: Long,
     ): DraftCommitResult {
         return try {
             writeGate.withLock {
-                db.withTransaction {
+                val old = if (store != null) documents.getById(draftId)?.draftOf?.let { hashes(it) }.orEmpty() else emptyList()
+                val result = db.withTransaction {
                     val draft = documents.getById(draftId)
                     if (draft == null || draft.kind != KIND_DRAFT || draft.deletedMs != null) {
                         return@withTransaction DraftCommitResult.NotFound
@@ -389,17 +481,7 @@ class RoomDiaryRepository(
                     if (draft.revision != expectedRevision) {
                         return@withTransaction DraftCommitResult.StaleRevision
                     }
-                    val date = DiaryDates.parseDate(draft.diaryDate)
-                        ?: return@withTransaction DraftCommitResult.Invalid(
-                            EntryValidationError.InvalidCharacters(EntryField.CONTENT),
-                        )
-                    val validation = EntryRules.validate(
-                        title = draft.title,
-                        body = draft.body,
-                        diaryDate = date,
-                        minute = draft.minute,
-                        zoneId = draft.zoneId,
-                    )
+                    val validation = validateDraft(draft)
                     if (validation is EntryValidationResult.Invalid) {
                         return@withTransaction DraftCommitResult.Invalid(validation.error)
                     }
@@ -452,6 +534,8 @@ class RoomDiaryRepository(
                         DraftCommitResult.Success(original.id, original.revision + 1)
                     }
                 }
+                if (result is DraftCommitResult.Success) reclaim(old)
+                result
             }
         } catch (e: CancellationException) {
             throw e
@@ -474,17 +558,7 @@ class RoomDiaryRepository(
                     if (draft.revision != expectedRevision) {
                         return@withTransaction DraftCommitResult.StaleRevision
                     }
-                    val date = DiaryDates.parseDate(draft.diaryDate)
-                        ?: return@withTransaction DraftCommitResult.Invalid(
-                            EntryValidationError.InvalidCharacters(EntryField.CONTENT),
-                        )
-                    val validation = EntryRules.validate(
-                        title = draft.title,
-                        body = draft.body,
-                        diaryDate = date,
-                        minute = draft.minute,
-                        zoneId = draft.zoneId,
-                    )
+                    val validation = validateDraft(draft)
                     if (validation is EntryValidationResult.Invalid) {
                         return@withTransaction DraftCommitResult.Invalid(validation.error)
                     }
@@ -510,7 +584,8 @@ class RoomDiaryRepository(
     ): DraftDiscardResult {
         return try {
             writeGate.withLock {
-                db.withTransaction {
+                val old = if (store != null) hashes(draftId) else emptyList()
+                val result = db.withTransaction {
                     val draft = documents.getById(draftId)
                     if (draft == null) {
                         return@withTransaction DraftDiscardResult.Success
@@ -527,6 +602,8 @@ class RoomDiaryRepository(
                         DraftDiscardResult.StaleRevision
                     }
                 }
+                if (result is DraftDiscardResult.Success) reclaim(old)
+                result
             }
         } catch (e: CancellationException) {
             throw e
@@ -539,7 +616,12 @@ class RoomDiaryRepository(
         documentId: String,
         tagList: List<String>,
         imageHashes: List<String>,
+        asset: AssetEntity?,
     ) {
+        if (asset != null) {
+            val existing = db.assetDao().getById(asset.sha256)
+            if (existing == null) db.assetDao().insert(asset) else check(existing == asset)
+        }
         tagDao.deleteTags(documentId)
         val distinctTags = tagList.distinct()
         if (distinctTags.isNotEmpty()) {

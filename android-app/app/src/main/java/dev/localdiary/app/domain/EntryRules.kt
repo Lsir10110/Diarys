@@ -19,6 +19,7 @@ object EntryRules {
         diaryDate: LocalDate,
         minute: Int,
         zoneId: String,
+        hasImages: Boolean = false,
     ): EntryValidationResult {
         if (title.length > MAX_TITLE_LENGTH) {
             return EntryValidationResult.Invalid(
@@ -47,7 +48,7 @@ object EntryRules {
                 EntryValidationError.InvalidCharacters(EntryField.CONTENT),
             )
         }
-        if (title.trim().isEmpty() && normalizedBody.trim().isEmpty()) {
+        if (!hasImages && title.trim().isEmpty() && normalizedBody.trim().isEmpty()) {
             return EntryValidationResult.Invalid(EntryValidationError.Empty)
         }
         return EntryValidationResult.Valid(

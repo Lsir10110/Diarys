@@ -1,6 +1,11 @@
 package dev.localdiary.app
 
 import android.app.Application
+import dev.localdiary.app.data.files.AssetStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.room.Room
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.SystemClockProvider
@@ -11,8 +16,7 @@ import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.data.repo.RoomDiaryRepository
 
 /**
- * Manually constructed dependency graph. It stays process-wide and is created
- * by [DiaryApp]; later tasks add repositories and the write gate.
+ * Process-wide dependency graph shared by all screens and background image maintenance.
  */
 class AppContainer(
     application: Application,
@@ -27,9 +31,25 @@ class AppContainer(
         DiaryDb.NAME,
     ).addMigrations(MIGRATION_1_2).build()
 
+    val images = AssetStore(application.noBackupFilesDir, application.cacheDir)
+
+    init {
+        editorSessions.scope.launch(Dispatchers.IO) {
+            delay(2000)
+            try {
+                images.recover(database, writeGate)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Do not touch any more files if the database or storage is unavailable.
+            }
+        }
+    }
+
     val diaryRepository: DiaryRepository = RoomDiaryRepository(
         database = database,
         clockProvider = clockProvider,
         writeGate = writeGate,
+        store = images,
     )
 }

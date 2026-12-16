@@ -142,7 +142,7 @@ class EditorInputTest {
     fun emptyNewDraftCompleteShowsErrorUntilTextIsEntered() {
         compose.onNodeWithText("完成").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("标题和正文至少填写一项").assertExists()
+        compose.onNodeWithText("请填写标题、正文或添加图片").assertExists()
         compose.onNodeWithText("0 字").assertExists()
     }
 

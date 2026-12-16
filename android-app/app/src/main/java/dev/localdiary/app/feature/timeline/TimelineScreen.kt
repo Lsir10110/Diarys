@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.localdiary.app.R
+import dev.localdiary.app.ui.components.DiaryThumbnail
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.today
 import dev.localdiary.app.data.repo.DiaryRepository
@@ -534,6 +535,7 @@ private fun EntryRow(
                 }
             }
         }
+        entry.thumb?.let { DiaryThumbnail(it) }
     }
 }
 

@@ -1,6 +1,10 @@
 package dev.localdiary.app.feature.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.withFrameNanos
+import dev.localdiary.app.domain.DraftRules
+import dev.localdiary.app.ui.components.DiaryPhotos
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -102,6 +106,7 @@ fun EditorRoute(
         ),
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+    PhotoPicker(state, viewModel)
     var navigated by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.savedEntryId) {
         val savedId = state.savedEntryId
@@ -131,6 +136,9 @@ fun EditorRoute(
         bodyState = viewModel.bodyState,
         titleInputTransformation = viewModel.titleInputTransformation,
         bodyInputTransformation = viewModel.bodyInputTransformation,
+        onPick = viewModel::requestPicker,
+        onMove = viewModel::moveImage,
+        onRemove = viewModel::removeImage,
         onDateChange = viewModel::onDateChange,
         onTimeChange = viewModel::onTimeChange,
         onComplete = viewModel::complete,
@@ -158,6 +166,9 @@ fun EditorScreen(
     bodyState: TextFieldState,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
+    onPick: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit,
     onDateChange: (String) -> Unit,
     onTimeChange: (String) -> Unit,
     onComplete: () -> Unit,
@@ -198,7 +209,7 @@ fun EditorScreen(
                 if (isEditing) R.string.editor_title_edit else R.string.editor_title_new,
             ),
             onBack = back,
-            backEnabled = !state.completing,
+            backEnabled = !state.completing && !state.imageBusy,
             actions = {
                 if (canEdit) {
                     TextButton(
@@ -206,7 +217,7 @@ fun EditorScreen(
                             focusManager.clearFocus()
                             onComplete()
                         },
-                        enabled = !state.completing && state.savedEntryId == null,
+                        enabled = !state.completing && !state.imageBusy && state.waitingImages == 0 && state.savedEntryId == null,
                     ) {
                         Text(
                             stringResource(if (state.completing) R.string.editor_completing else R.string.editor_complete),
@@ -292,6 +303,9 @@ fun EditorScreen(
                     bodyState = bodyState,
                     titleInputTransformation = titleInputTransformation,
                     bodyInputTransformation = bodyInputTransformation,
+                    onPick = onPick,
+                    onMove = onMove,
+                    onRemove = onRemove,
                     onDateChange = onDateChange,
                     onTimeChange = onTimeChange,
                     onRetrySave = onRetrySave,
@@ -449,6 +463,9 @@ private fun EditorForm(
     bodyState: TextFieldState,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
+    onPick: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit,
     onDateChange: (String) -> Unit,
     onTimeChange: (String) -> Unit,
     onRetrySave: () -> Unit,
@@ -459,11 +476,21 @@ private fun EditorForm(
     val horizontalPadding = InkDimens.pagePadding()
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
+    var previousCount by rememberSaveable { mutableStateOf(state.images.size) }
+    LaunchedEffect(state.images.size) {
+        if (state.images.size > previousCount) {
+            withFrameNanos { }
+            scroll.scrollTo(scroll.maxValue)
+        }
+        previousCount = state.images.size
+    }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val sheetHeight = with(LocalDensity.current) {
-        (windowHeight.toDp() - 278.dp).coerceAtLeast(220.dp)
+        // Leave space for the photo strip without scrolling the date and title off a short entry.
+        val reserved = if (state.images.isEmpty()) 278.dp else 454.dp
+        (windowHeight.toDp() - reserved).coerceAtLeast(128.dp)
     }
-    val inputEnabled = !state.completing && state.savedEntryId == null
+    val inputEnabled = !state.completing && !state.imageBusy && state.waitingImages == 0 && state.savedEntryId == null
     val titleStyle = MaterialTheme.typography.headlineMedium.copy(
         fontSize = 26.sp,
         lineHeight = 38.sp,
@@ -571,6 +598,8 @@ private fun EditorForm(
                     cursorBrush = SolidColor(colors.accent),
                 )
             }
+            DiaryPhotos(state.images, editable = true, enabled = inputEnabled,
+                onMove = onMove, onRemove = onRemove)
             Spacer(Modifier.height(24.dp))
         }
         HorizontalDivider(color = colors.edge)
@@ -579,7 +608,19 @@ private fun EditorForm(
         ) {
             state.error?.let { Text(stringResource(it.messageRes()), style = InkType.chip, color = colors.accent) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val status = editorStatusText(state, clockProvider.zone())
+                IconButton(onClick = {
+                    focusManager.clearFocus()
+                    onPick()
+                }, enabled = inputEnabled && state.images.size < DraftRules.MAX_IMAGES,
+                    modifier = Modifier.testTag("photo_add")) {
+                    Icon(painterResource(R.drawable.ic_photo), stringResource(R.string.photo_add),
+                        Modifier.size(22.dp), tint = if (state.images.size < DraftRules.MAX_IMAGES) colors.primary else colors.muted)
+                }
+                val status = when {
+                    state.processingCount > 0 -> stringResource(R.string.photo_processing, state.processingIndex, state.processingCount)
+                    state.imageBusy -> stringResource(R.string.editor_status_saving)
+                    else -> editorStatusText(state, clockProvider.zone())
+                }
                 Text(
                     text = status.orEmpty(),
                     style = InkType.chip,
@@ -686,6 +727,7 @@ private fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
 private fun EditorError.messageRes(): Int = when (this) {
     EditorError.BUSY -> R.string.editor_busy
     EditorError.COMPOSING -> R.string.editor_composing
+    EditorError.MISSING_IMAGE -> R.string.photo_commit_failed
     EditorError.EMPTY -> R.string.editor_error_empty
     EditorError.TITLE_TOO_LONG -> R.string.editor_error_title_too_long
     EditorError.TITLE_INVALID -> R.string.editor_error_title_invalid

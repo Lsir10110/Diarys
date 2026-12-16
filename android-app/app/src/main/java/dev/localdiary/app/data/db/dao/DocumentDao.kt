@@ -28,8 +28,9 @@ interface DocumentDao {
 
     @Query(
         """
-        SELECT id,draft_of,diary_date,minute,title,substr(body,1,96) AS preview,updated_ms,revision
-        FROM document
+        SELECT id,draft_of,diary_date,minute,title,substr(body,1,96) AS preview,updated_ms,revision,
+         (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+        FROM document AS d
         WHERE kind='DRAFT' AND deleted_ms IS NULL
         ORDER BY updated_ms DESC,id DESC
         """,

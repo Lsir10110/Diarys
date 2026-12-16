@@ -70,6 +70,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material)
     implementation(libs.activity)
+    implementation(libs.exif)
     implementation(libs.lifecycle.ui)
     implementation(libs.lifecycle.vm)
     implementation(libs.nav)

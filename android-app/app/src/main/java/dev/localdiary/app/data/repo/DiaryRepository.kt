@@ -12,6 +12,8 @@ import dev.localdiary.app.domain.model.DraftSaveResult
 import dev.localdiary.app.domain.model.DraftSnapshot
 import dev.localdiary.app.domain.model.DraftSummary
 import dev.localdiary.app.domain.model.OpenDraftResult
+import dev.localdiary.app.domain.model.ImageSource
+import dev.localdiary.app.domain.model.ImageAttachResult
 import java.time.LocalDate
 
 interface DiaryRepository {
@@ -38,6 +40,13 @@ interface DiaryRepository {
         expectedRevision: Long,
         snapshot: DraftSnapshot,
     ): DraftSaveResult
+
+    suspend fun attachImage(
+        draftId: String,
+        expectedRevision: Long,
+        snapshot: DraftSnapshot,
+        source: ImageSource,
+    ): ImageAttachResult
 
     suspend fun commitDraft(draftId: String, expectedRevision: Long): DraftCommitResult
 

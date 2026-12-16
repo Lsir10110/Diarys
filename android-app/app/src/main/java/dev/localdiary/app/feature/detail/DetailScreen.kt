@@ -44,6 +44,7 @@ import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.EntryRules
 import dev.localdiary.app.ui.components.DiaryTopBar
+import dev.localdiary.app.ui.components.DiaryPhotos
 import dev.localdiary.app.ui.theme.Ink
 import dev.localdiary.app.ui.theme.InkDimens
 import dev.localdiary.app.ui.theme.InkRadius
@@ -254,6 +255,7 @@ private fun DetailContent(
                     color = colors.ink,
                 )
             }
+            DiaryPhotos(entry.images)
             if (!entry.favorite && entry.mood == null && entry.place == null) {
                 Spacer(Modifier.height(24.dp))
             }

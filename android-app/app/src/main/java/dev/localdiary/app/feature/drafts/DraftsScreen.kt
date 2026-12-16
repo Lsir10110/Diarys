@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.localdiary.app.R
+import dev.localdiary.app.ui.components.DiaryThumbnail
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.DiaryDates
@@ -226,7 +227,7 @@ private fun DraftRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = if (draft.title.isBlank() && draft.preview.isBlank()) {
+                text = if (draft.thumb == null && draft.title.isBlank() && draft.preview.isBlank()) {
                     stringResource(R.string.draft_untitled)
                 } else EntryRules.displayTitle(draft.title, draft.preview),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -235,6 +236,7 @@ private fun DraftRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            draft.thumb?.let { DiaryThumbnail(it) }
             TextButton(onClick = onDiscard) {
                 Text(stringResource(R.string.discard_existing), color = colors.accent, style = InkType.chip)
             }

@@ -42,6 +42,84 @@ class EditorAndTimelineTest {
         runCurrent()
     }
 
+    @Test fun imageWritesSerializeWithTextAndNeverRollBackToAPreviousOrder() = editor { vm ->
+        edit(vm, "配图")
+        repo.latency = 900
+        advanceTimeBy(650)
+        val sources = listOf(1, 1, 2).map { ImageSource { byteArrayOf(it.toByte()).inputStream() } }
+        vm.addImages(sources)
+        vm.complete()
+        advanceUntilIdle()
+        assertEquals(0, repo.commits)
+        assertEquals(ImageIssue.DUPLICATE, vm.state.value.imageIssue)
+        val hashes = vm.state.value.images
+        assertEquals(2, hashes.size)
+        assertTrue(vm.state.value.dirty)
+        vm.moveImage(1, 0)
+        vm.onStop()
+        advanceUntilIdle()
+        assertEquals(hashes.reversed(), repo.snapshots.last().images)
+        repo.fail = true
+        vm.removeImage(0)
+        advanceUntilIdle()
+        assertEquals(hashes.reversed(), vm.state.value.images)
+        repo.fail = false
+        vm.removeImage(0)
+        advanceUntilIdle()
+        vm.complete()
+        advanceUntilIdle()
+        assertEquals(hashes.take(1), repo.snapshots.last().images)
+        assertEquals(1, repo.commits)
+    }
+
+    @Test fun pickerFlushesTextFirstAndCancelDoesNotCreateAnotherWrite() = editor { vm ->
+        edit(vm, "写到一半")
+        repo.latency = 800
+        vm.requestPicker()
+        runCurrent()
+        assertFalse(vm.state.value.pickerRequested)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.pickerRequested)
+        vm.pickerLaunched()
+        vm.addImages(emptyList())
+        vm.onStop()
+        advanceUntilIdle()
+        assertEquals(listOf("写到一半"), repo.writes)
+        assertEquals(2L, vm.state.value.expectedRevision)
+    }
+
+    @Test fun failedSelectionBlocksCompletionAndSkipContinuesInOrder() = editor { vm ->
+        val sources = (1..3).map { ImageSource { byteArrayOf(it.toByte()).inputStream() } }
+        repo.reject = 2
+        vm.addImages(sources)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.waitingImages)
+        vm.complete()
+        advanceUntilIdle()
+        assertEquals(0, repo.commits)
+        vm.resolveImageIssue(false)
+        advanceUntilIdle()
+        assertEquals(listOf('1', '3'), vm.state.value.images.map { it.last() })
+        assertEquals(0, vm.state.value.waitingImages)
+    }
+
+    @Test fun retryAndImageOnlyChangeAreProtectedOnExit() = editor { vm ->
+        repo.reject = 1
+        vm.addImages(listOf(ImageSource { byteArrayOf(1).inputStream() }))
+        advanceUntilIdle()
+        assertTrue(repo.writes.isEmpty())
+        repo.reject = null
+        vm.resolveImageIssue(true)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.dirty)
+        vm.requestExit()
+        assertTrue(vm.state.value.exitPrompt)
+        vm.keepDraftAndExit()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.exitNow)
+        assertEquals(1, repo.snapshots.single().images.size)
+    }
+
     @Test fun cancelExitRestartsExpiredDebounce() = editor { vm ->
         edit(vm, "B")
         vm.requestExit()
@@ -148,10 +226,12 @@ class EditorAndTimelineTest {
 
     private class RecordingRepository : DiaryRepository {
         val date: LocalDate = LocalDate.of(2026, 12, 16)
+        val snapshots = mutableListOf<DraftSnapshot>()
         val writes = mutableListOf<String>()
         var commits = 0
         var latency = 0L
         var fail = false
+        var reject: Int? = null
 
         override suspend fun openDraftById(draftId: String) = OpenDraftResult.Ready(
             Draft(draftId, null, null, date, 555, "UTC", "", "A", null, null, 1, 1, 1),
@@ -164,8 +244,20 @@ class EditorAndTimelineTest {
             delay(latency)
             assertEquals(1L + writes.size, expectedRevision)
             if (fail) return DraftSaveResult.Failure(IllegalStateException("disk full"))
+            snapshots.add(snapshot)
             writes.add(snapshot.body)
             return DraftSaveResult.Success(expectedRevision + 1, 100)
+        }
+
+        override suspend fun attachImage(
+            draftId: String, expectedRevision: Long, snapshot: DraftSnapshot, source: ImageSource,
+        ): ImageAttachResult {
+            val hash = source.open().use { it.read() }.toString().padStart(64, '0')
+            if (hash.toInt() == reject) return ImageAttachResult.Rejected(ImageIssue.READ_FAILED)
+            if (hash in snapshot.images) return ImageAttachResult.Rejected(ImageIssue.DUPLICATE)
+            val result = flushDraft(draftId, expectedRevision, snapshot.copy(images = snapshot.images + hash))
+            return if (result is DraftSaveResult.Success) ImageAttachResult.Added(hash, result)
+            else ImageAttachResult.SaveFailed(result)
         }
 
         override suspend fun commitDraft(draftId: String, expectedRevision: Long): DraftCommitResult {

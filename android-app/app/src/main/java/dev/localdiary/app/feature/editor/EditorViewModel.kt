@@ -21,6 +21,9 @@ import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.domain.EntryRules
 import dev.localdiary.app.domain.model.Draft
+import dev.localdiary.app.domain.model.ImageAttachResult
+import dev.localdiary.app.domain.model.ImageIssue
+import dev.localdiary.app.domain.model.ImageSource
 import dev.localdiary.app.domain.model.DraftCommitResult
 import dev.localdiary.app.domain.model.DraftDiscardResult
 import dev.localdiary.app.domain.model.DraftSaveResult
@@ -47,6 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 enum class EditorError {
     EMPTY,
+    MISSING_IMAGE,
     TITLE_TOO_LONG,
     TITLE_INVALID,
     BODY_TOO_LONG,
@@ -83,6 +87,12 @@ data class EditorUiState(
     val place: String? = null,
     val tags: List<String> = emptyList(),
     val images: List<String> = emptyList(),
+    val imageBusy: Boolean = false,
+    val pickerRequested: Boolean = false,
+    val imageIssue: ImageIssue? = null,
+    val waitingImages: Int = 0,
+    val processingIndex: Int = 0,
+    val processingCount: Int = 0,
     val restored: Boolean = false,
     val resumePrompt: Boolean = false,
     val dirty: Boolean = false,
@@ -147,6 +157,9 @@ class EditorViewModel(
         }
     }
 
+    private var initialImages = emptyList<String>()
+    private var pendingSelection = emptyList<ImageSource>()
+    private var failedSelection = emptyList<ImageSource>()
     private var initialTitle = ""
     private var initialBody = ""
     private var initialDateText = ""
@@ -187,13 +200,17 @@ class EditorViewModel(
             } else found
             when (result) {
                 is OpenDraftResult.Ready -> {
-                    val key = result.draft.draftOf ?: result.draft.id
+                    // A pristine editor has an ID but no row when Android kills it inside the picker.
+                    val ready = if (resumeId != null && draftId == null && found == OpenDraftResult.NotFound &&
+                        result.draft.revision == 0L
+                    ) result.copy(draft = result.draft.copy(id = resumeId)) else result
+                    val key = ready.draft.draftOf ?: ready.draft.id
                     if (sessions != null && lease != key && !sessions.acquire(key)) {
                         _state.update { it.copy(loading = false, error = EditorError.BUSY) }
                         return
                     }
                     lease = key
-                    applyDraft(result, entryId != null && result.restored && result.draft.id != resumeId)
+                    applyDraft(ready, entryId != null && ready.restored && ready.draft.id != resumeId)
                 }
                 OpenDraftResult.NotFound -> _state.update {
                     it.copy(
@@ -218,6 +235,7 @@ class EditorViewModel(
         titleState.setTextAndPlaceCursorAtEnd(draft.title)
         bodyState.setTextAndPlaceCursorAtEnd(draft.body)
         if (!askResume) handle?.set("activeDraft", draft.id)
+        initialImages = draft.images
         initialTitle = draft.title
         initialBody = draft.body
         initialDateText = DiaryDates.formatDate(draft.diaryDate)
@@ -252,7 +270,16 @@ class EditorViewModel(
             staleBase = result.staleBase,
             currentUpdatedMs = result.currentUpdatedMs,
         )
-        if (!askResume) startObservers()
+        if (!askResume) startEditing()
+    }
+
+    private fun startEditing() {
+        startObservers()
+        if (pendingSelection.isNotEmpty()) {
+            val selection = pendingSelection
+            pendingSelection = emptyList()
+            addImages(selection)
+        }
     }
 
     private fun startObservers() {
@@ -267,7 +294,7 @@ class EditorViewModel(
         if (!_state.value.resumePrompt || _state.value.completing) return
         handle?.set("activeDraft", _state.value.draftId)
         _state.update { it.copy(resumePrompt = false, error = null) }
-        startObservers()
+        startEditing()
     }
 
     fun discardExisting() {
@@ -411,7 +438,8 @@ class EditorViewModel(
             observed.body != initialBody ||
             observed.dateText != initialDateText ||
             observed.timeText != initialTimeText ||
-            observed.zoneId != initialZoneId
+            observed.zoneId != initialZoneId ||
+            _state.value.images != initialImages
 
     private sealed interface SnapshotParse {
         data class Ok(val snapshot: DraftSnapshot) : SnapshotParse
@@ -445,7 +473,7 @@ class EditorViewModel(
         for (signal in saveSignals) {
             while (true) {
                 val st = _state.value
-                if (st.loading || st.missing || st.completing || st.exitPrompt ||
+                if (st.loading || st.missing || st.completing || st.imageBusy || st.exitPrompt ||
                     st.exitNow || st.savedEntryId != null || sessionClosed || st.draftId == null
                 ) {
                     break
@@ -473,7 +501,7 @@ class EditorViewModel(
                 val seqAtStart = changeSeq
                 val ok = writeMutex.withLock {
                     val latest = _state.value
-                    if (sessionClosed || latest.completing || latest.exitNow || latest.exitPrompt ||
+                    if (sessionClosed || latest.completing || latest.imageBusy || latest.exitNow || latest.exitPrompt ||
                         latest.savedEntryId != null || seqAtStart <= ackedSeq
                     ) return@withLock false
                     if (seqAtStart != changeSeq) return@withLock true
@@ -505,6 +533,10 @@ class EditorViewModel(
         } catch (_: Exception) {
             DraftSaveResult.Failure(IllegalStateException("flush failed"))
         }
+        return acknowledge(result, snapshot, seqAtStart)
+    }
+
+    private fun acknowledge(result: DraftSaveResult, snapshot: DraftSnapshot, seqAtStart: Long): Boolean {
         return when (result) {
             is DraftSaveResult.Success -> {
                 savedSnapshot = snapshot
@@ -512,6 +544,7 @@ class EditorViewModel(
                 if (ackedSeq >= changeSeq) firstPendingAtNanos = null
                 _state.update {
                     it.copy(
+                        images = snapshot.images,
                         expectedRevision = result.revision,
                         savedAtMs = result.updatedMs,
                         staleBase = result.staleBase,
@@ -554,9 +587,113 @@ class EditorViewModel(
         return true
     }
 
+    // Image changes use the same revision queue as text. Publish a new order only after commit.
+    private fun imageAction(action: suspend (String, DraftSnapshot) -> Unit) {
+        val st = _state.value
+        if (sessionClosed || st.draftId == null || st.imageBusy || st.completing || st.resumePrompt ||
+            st.exitPrompt || st.exitNow || st.savedEntryId != null || st.waitingImages > 0
+        ) return
+        _state.update { it.copy(imageBusy = true, imageIssue = null, error = null) }
+        viewModelScope.launch {
+            try {
+                if (!settleComposition()) return@launch
+                writeMutex.withLock {
+                    val parsed = parseSnapshot(observed()) as? SnapshotParse.Ok ?: return@withLock
+                    if (!sessionClosed) action(st.draftId, parsed.snapshot)
+                }
+            } finally {
+                _state.update {
+                    it.copy(imageBusy = false, processingIndex = 0, processingCount = 0,
+                        dirty = computeDirty(observed()))
+                }
+                if (changeSeq > ackedSeq) saveSignals.trySend(Unit)
+            }
+        }
+    }
+
+    fun requestPicker() = imageAction { id, snapshot ->
+        if (snapshot.images.size >= DraftRules.MAX_IMAGES) return@imageAction
+        if (snapshot != savedSnapshot && !performFlushLocked(id, snapshot, changeSeq)) return@imageAction
+        _state.update { it.copy(pickerRequested = true) }
+    }
+
+    fun pickerLaunched() { _state.update { it.copy(pickerRequested = false) } }
+    fun pickerFailed() { _state.update { it.copy(pickerRequested = false, imageIssue = ImageIssue.PICKER_FAILED) } }
+
+    fun addImages(selection: List<ImageSource>) {
+        if (selection.isEmpty()) return
+        if (_state.value.loading || _state.value.resumePrompt) {
+            pendingSelection = selection
+            return
+        }
+        imageAction { id, snapshot ->
+            var current = snapshot
+            val room = DraftRules.MAX_IMAGES - current.images.size
+            val batch = selection.take(room)
+            var notice = if (selection.size > room) ImageIssue.LIMIT else null
+            for ((index, source) in batch.withIndex()) {
+                _state.update { it.copy(processingIndex = index + 1, processingCount = batch.size) }
+                val result = repository.attachImage(id, _state.value.expectedRevision, current, source)
+                when (result) {
+                    is ImageAttachResult.Added -> {
+                        current = current.copy(images = current.images + result.hash)
+                        acknowledge(result.save, current, ++changeSeq)
+                    }
+                    is ImageAttachResult.Rejected -> {
+                        if (result.issue == ImageIssue.DUPLICATE) {
+                            if (notice == null) notice = result.issue
+                            continue
+                        }
+                        pauseImport(batch.drop(index), result.issue)
+                        return@imageAction
+                    }
+                    is ImageAttachResult.SaveFailed -> {
+                        acknowledge(result.save, current, changeSeq)
+                        pauseImport(batch.drop(index), ImageIssue.WRITE_FAILED)
+                        return@imageAction
+                    }
+                }
+            }
+            _state.update { it.copy(imageIssue = notice) }
+        }
+    }
+
+    private fun pauseImport(remaining: List<ImageSource>, issue: ImageIssue) {
+        failedSelection = remaining
+        _state.update { it.copy(imageIssue = issue, waitingImages = remaining.size) }
+    }
+
+    fun resolveImageIssue(retry: Boolean) {
+        if (_state.value.imageBusy) return
+        val selection = if (retry) failedSelection else failedSelection.drop(1)
+        failedSelection = emptyList()
+        _state.update { it.copy(imageIssue = null, waitingImages = 0, error = null) }
+        addImages(selection)
+    }
+
+    fun moveImage(from: Int, to: Int) = imageAction { id, snapshot ->
+        if (from !in snapshot.images.indices || to !in snapshot.images.indices || from == to) return@imageAction
+        val images = snapshot.images.toMutableList().apply { add(to, removeAt(from)) }
+        changeImages(id, snapshot.copy(images = images))
+    }
+
+    fun removeImage(index: Int) = imageAction { id, snapshot ->
+        if (index !in snapshot.images.indices) return@imageAction
+        changeImages(id, snapshot.copy(images = snapshot.images.filterIndexed { i, _ -> i != index }))
+    }
+
+    private suspend fun changeImages(id: String, next: DraftSnapshot) {
+        val seq = ++changeSeq
+        if (!performFlushLocked(id, next, seq)) {
+            // No optimistic state to undo. Keep any pending text changes eligible for autosave.
+            if (changeSeq == seq) changeSeq--
+            _state.update { it.copy(imageIssue = ImageIssue.WRITE_FAILED) }
+        }
+    }
+
     fun complete() {
         val st = _state.value
-        if (st.loading || st.missing || st.completing || st.savedEntryId != null ||
+        if (st.imageBusy || st.waitingImages > 0 || st.loading || st.missing || st.completing || st.savedEntryId != null ||
             sessionClosed || st.draftId == null
         ) {
             return
@@ -564,7 +701,7 @@ class EditorViewModel(
         val current = observed()
         val dirty = computeDirty(current)
         if (!st.restored && !dirty && !current.titleComposing && !current.bodyComposing) {
-            if (st.draftOf == null && current.title.isBlank() && current.body.isBlank()) {
+            if (st.draftOf == null && st.images.isEmpty() && current.title.isBlank() && current.body.isBlank()) {
                 _state.update { it.copy(error = EditorError.EMPTY) }
                 return
             }
@@ -676,7 +813,7 @@ class EditorViewModel(
 
     fun requestExit() {
         val st = _state.value
-        if (st.loading || st.missing || st.completing || st.savedEntryId != null ||
+        if (st.imageBusy || st.waitingImages > 0 || st.loading || st.missing || st.completing || st.savedEntryId != null ||
             sessionClosed
         ) {
             return
@@ -855,7 +992,7 @@ class EditorViewModel(
 
     fun onStop() {
         val st = _state.value
-        if (sessionClosed || st.completing || st.loading || st.missing ||
+        if (sessionClosed || st.imageBusy || st.completing || st.loading || st.missing ||
             st.savedEntryId != null || st.draftId == null
         ) {
             return
@@ -867,7 +1004,7 @@ class EditorViewModel(
         stoppingWrite = (sessions?.scope ?: viewModelScope).launch {
             writeMutex.withLock {
                 val now = _state.value
-                if (sessionClosed || now.completing || now.exitNow ||
+                if (sessionClosed || now.imageBusy || now.completing || now.exitNow ||
                     now.savedEntryId != null
                 ) {
                     return@withLock
@@ -899,6 +1036,7 @@ class EditorViewModel(
     )
 
     private fun EntryValidationError.toEditorError(): EditorError = when (this) {
+        EntryValidationError.MissingImage -> EditorError.MISSING_IMAGE
         EntryValidationError.Empty -> EditorError.EMPTY
         is EntryValidationError.TooLong -> when (field) {
             EntryField.TITLE -> EditorError.TITLE_TOO_LONG

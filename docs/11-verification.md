@@ -353,3 +353,39 @@ Gradle 的依赖缓存按仓库 URL 关联。本项目通过镜像 init 脚本�
 ```
 
 后续归属见 [07 任务表](07-plan.md)。本轮未扩展到 T06 选图、T07 根导航或 T13–16 正式成书。开发文档中的 V1 备份格式与本机 Room 的版本号独立。
+
+## T06　离线配图与共享文件回收
+
+2026-12-16，基于 T05.1 的 9d3e156，Codex 执行。使用隔离的 Android 8.0（API 26）和 Android 16（API 36）x86_64 模拟器，只有程序生成的图片及文字。Room v2 和备份格式 V1 不变。功能入口为编辑器底栏的图片按钮，轻点正文后方的配图可预览、移动和移除。
+
+| 证据 | 覆盖范围 | 实际结果 |
+|---|---|---|
+| T06-B01 | 离线构建 | Debug、Release、AndroidTest 构建成功。Lint 0 个错误、8 个警告。合并后的 Release 清单无网络和媒体读取权限，禁用系统备份与明文流量。 |
+| T06-B02 | 回归 | JVM 35/35，AndroidJUnitRunner 两台各 43/43，Python 数据契约 5/5。 |
+| T06-A10-1 | 系统选图与重启 | API 26 打开文档选择器后取消，空白页没有保存提示。再选一张、删除相册原件并强停重启，从草稿箱恢复图片并完成。另测移除唯一配图，空白日记不能完成。API 36 照片选择器按指定顺序多选两张，预览将首图后移并完成，删除相册原件后强停重启，时间线缩略图和详情两张图的次序与调整后一致。 |
+| T06-A10-2 | ImageLifecycleTest | 连续导入九张，拒绝第十张、重复摘要、错误格式、截断文件、动画标记及超过 25 MiB 的流。覆盖透明 PNG、静态 WebP、长边采样、八种 JPEG EXIF 方向与镜像、去除作者信息、缩略图和纯图片提交。拒绝覆盖同名损坏文件，缺图时完成和另存均会被阻止，移除缺图后仍可保存文字。 |
+| T06-A10-3 | EditorAndTimelineTest | 选图之前等待文字保存，取消不重复写入。失败后不能完成，支持重试或跳过并按顺序继续。延迟写入、重复、移动、移除失败、仅图片变化后退出均通过。 |
+| T06-A11-1 | ImageRecoveryTest | 两台均在独立磁盘库复测四个中断位置。API 36 另逐次实际强停测试进程，再用新进程打开同一数据库并恢复。四次均通过，原有正文始终可读。 |
+| T06-A11-2 | ImageLifecycleTest | 草稿、回收站和书章共享同一文件。移除草稿、永久删除原文后书章仍可读，最后一处关联移除后回收 asset、图片及缓存。对照使用 DAO 和测试夹具，回收站、书架交互分别留给 T08、T13。 |
+
+### 复跑与中断位置
+
+在 android-app 目录运行以下命令。只使用空白测试模拟器，EmptyHomeTest 会重建调试数据库。首次解析依赖需要获取 AndroidX ExifInterface 1.4.2，之后可离线构建。
+
+~~~powershell
+.\gradlew.bat --offline :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+.\gradlew.bat --offline :app:connectedDebugAndroidTest
+~~~
+
+普通测试通过抛出受控异常和重新开库模拟中断。另做进程级测试时，安装两个 Debug 包，在独立模拟器用 AndroidJUnitRunner 选择 dev.localdiary.app.data.files.ImageRecoveryTest。首次传入参数 pauseImageAt，读取调试应用 no_backup/image-recovery-test/ready 中的检查点，确认相同后在 60 秒内强停调试应用。随后用 verifyImageAt 传入相同检查点，断言恢复结果。每轮使用独立的 image-recovery-test.db 和测试目录。
+
+| 检查点 | 中断时机 | 恢复结果 |
+|---|---|---|
+| moved | 已移动最终文件，尚未写入资产行 | 无引用文件及暂存文件回收 |
+| inserting | 已写资产行，事务尚未写文档关联 | 未提交事务回滚，无孤儿行和残留图片 |
+| removing | 已执行删除关联，事务未提交 | 关联恢复，原图摘要一致，可解码 |
+| unlinked | 删除关联已提交，尚未开始物理清理 | 孤儿行、图片和暂存文件均回收 |
+
+### 剩余风险
+
+未在实体手机、厂商云相册离线模式、真实低存储或突然断电下验证。极限像素、输出超过 16 MiB 的缩小重试及不同厂商损坏图片解码行为仍需补充设备样本。只有已经写入草稿的图片可在进程终止后恢复，未处理的选择需要重选。T06 未提供整库备份、换机和恢复界面。

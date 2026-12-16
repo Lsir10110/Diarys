@@ -6,6 +6,12 @@ import dev.localdiary.app.domain.model.EntryValidationError
 
 /** Draft persistence allows temporarily empty text but keeps every other input rule. */
 object DraftRules {
+    const val MAX_IMAGES = 9
+    val digest = Regex("[0-9a-f]{64}")
+
+    fun validImages(images: List<String>): Boolean =
+        images.size <= MAX_IMAGES && images.distinct().size == images.size && images.all(digest::matches)
+
     fun normalize(snapshot: DraftSnapshot): DraftSnapshot =
         snapshot.copy(body = EntryRules.normalizeLineEndings(snapshot.body))
 
@@ -27,7 +33,7 @@ object DraftRules {
         if (body.contains('\u0000') || EntryRules.hasUnpairedSurrogate(body)) {
             return EntryValidationError.InvalidCharacters(EntryField.BODY)
         }
-        if (snapshot.diaryDate !in DiaryDates.MIN_DATE..DiaryDates.MAX_DATE ||
+        if (!validImages(snapshot.images) || snapshot.diaryDate !in DiaryDates.MIN_DATE..DiaryDates.MAX_DATE ||
             snapshot.minute !in 0..1439 ||
             snapshot.zoneId.isBlank()
         ) {

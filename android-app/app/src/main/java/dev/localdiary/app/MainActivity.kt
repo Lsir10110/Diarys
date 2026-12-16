@@ -1,6 +1,8 @@
 package dev.localdiary.app
 
 import android.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.localdiary.app.ui.components.LocalAssetStore
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -26,7 +28,9 @@ class MainActivity : ComponentActivity() {
         val container = (application as DiaryApp).container
         setContent {
             DiaryTheme {
-                DiaryNavHost(container = container)
+                CompositionLocalProvider(LocalAssetStore provides container.images) {
+                    DiaryNavHost(container = container)
+                }
             }
         }
     }

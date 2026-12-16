@@ -2,7 +2,7 @@ package dev.localdiary.app.domain.model
 
 import java.time.LocalDate
 
-/** A formal, non-deleted text entry as shown by the timeline and detail screens. */
+/** A formal, non-deleted entry as shown by the timeline and detail screens. */
 data class Entry(
     val id: String,
     val diaryDate: LocalDate,
@@ -16,6 +16,7 @@ data class Entry(
     val createdMs: Long,
     val updatedMs: Long,
     val revision: Long,
+    val images: List<String> = emptyList(),
 )
 
 /** Lightweight projection for the timeline. */
@@ -55,6 +56,7 @@ enum class EntryField {
 sealed interface EntryValidationError {
     data class TooLong(val field: EntryField, val max: Int) : EntryValidationError
     data class InvalidCharacters(val field: EntryField) : EntryValidationError
+    data object MissingImage : EntryValidationError
     data object Empty : EntryValidationError
 }
 
