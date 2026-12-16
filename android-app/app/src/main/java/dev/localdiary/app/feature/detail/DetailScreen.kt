@@ -176,8 +176,7 @@ private fun DetailContent(
     val colors = Ink.colors
     val weekdayChars = stringResource(R.string.weekday_chars)
     val weekday = weekdayChars[entry.diaryDate.dayOfWeek.value - 1]
-    val horizontalPadding = InkDimens.contentPadding
-
+    val horizontalPadding = InkDimens.pagePadding()
     Column(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -187,6 +186,18 @@ private fun DetailContent(
                 .padding(horizontal = horizontalPadding),
         ) {
             Spacer(Modifier.height(8.dp))
+            if (entry.title.trim().isNotEmpty()) {
+                Text(
+                    text = entry.title.trim(),
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = 27.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.ink,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             Text(
                 text = stringResource(
                     R.string.detail_date,
@@ -231,18 +242,6 @@ private fun DetailContent(
                         color = colors.muted,
                     )
                 }
-            }
-            if (entry.title.trim().isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = entry.title.trim(),
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 27.sp,
-                        lineHeight = 40.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = colors.ink,
-                )
             }
             Spacer(Modifier.height(22.dp))
             if (entry.body.isNotEmpty()) {

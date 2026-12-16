@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 
 data class TimelineUiState(
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val items: List<EntrySummary> = emptyList(),
     val endReached: Boolean = false,
@@ -40,6 +41,7 @@ class TimelineViewModel(
         val current = _state.value
         _state.value = current.copy(
             loading = current.items.isEmpty(),
+            refreshing = true,
             loadingMore = false,
             error = false,
             loadMoreError = false,
@@ -60,14 +62,14 @@ class TimelineViewModel(
                 throw e
             } catch (_: Exception) {
                 if (expectedGeneration != generation) return@launch
-                _state.update { it.copy(loading = false, loadingMore = false, error = true) }
+                _state.update { it.copy(loading = false, refreshing = false, loadingMore = false, error = true) }
             }
         }
     }
 
     fun loadMore() {
         val current = _state.value
-        if (current.loading || current.loadingMore || current.endReached ||
+        if (current.loading || current.refreshing || current.loadingMore || current.endReached ||
             current.error || current.items.isEmpty()
         ) {
             return
@@ -80,6 +82,7 @@ class TimelineViewModel(
                 val page = repository.timeline(cursor)
                 if (expectedGeneration != generation) return@launch
                 _state.update { state ->
+                    if (state.items.lastOrNull()?.id != cursor.id) return@update state.copy(loadingMore = false)
                     val seen = state.items.mapTo(HashSet()) { it.id }
                     val merged = state.items + page.filter { seen.add(it.id) }
                     state.copy(

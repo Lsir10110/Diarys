@@ -184,68 +184,30 @@ class RoomDiaryRepository(
                                 currentUpdatedMs = entry.updatedMs,
                             )
                         } else {
-                            val newId = "draft-${idGenerator()}"
+                            val dateOfEntry = DiaryDates.parseDate(entry.diaryDate)
+                                ?: return@withTransaction OpenDraftResult.NotFound
                             val now = clockProvider.now().toEpochMilli()
-                            val entity = DocumentEntity(
-                                id = newId,
-                                kind = KIND_DRAFT,
-                                diaryDate = entry.diaryDate,
-                                minute = entry.minute,
-                                zoneId = entry.zoneId,
-                                title = entry.title,
-                                body = entry.body,
-                                mood = entry.mood,
-                                place = entry.place,
-                                favorite = false,
-                                createdMs = now,
-                                updatedMs = now,
-                                revision = 1,
-                                deletedMs = null,
-                                draftOf = entry.id,
-                                baseRevision = entry.revision,
-                                bookId = null,
-                                ordinal = null,
-                                sourceId = null,
-                            )
-                            documents.insert(entity)
-                            copyChildren(from = entry.id, to = newId)
                             OpenDraftResult.Ready(
-                                draft = entity.toDraft()!!,
-                                restored = false,
-                                staleBase = false,
+                                draft = Draft(
+                                    id = idGenerator(), draftOf = entry.id, baseRevision = entry.revision,
+                                    diaryDate = dateOfEntry, minute = entry.minute, zoneId = entry.zoneId,
+                                    title = entry.title, body = entry.body, mood = entry.mood, place = entry.place,
+                                    createdMs = now, updatedMs = now, revision = 0,
+                                    tags = tagDao.tagsOf(entry.id),
+                                    images = imageDao.imagesOf(entry.id).map { it.sha256 },
+                                ),
                                 currentUpdatedMs = entry.updatedMs,
                             )
                         }
                     } else {
-                        val newId = "draft-${idGenerator()}"
                         val now = clockProvider.now().toEpochMilli()
-                        val entity = DocumentEntity(
-                            id = newId,
-                            kind = KIND_DRAFT,
-                            diaryDate = DiaryDates.formatDate(date),
-                            minute = DiaryDates.defaultMinute(clockProvider),
-                            zoneId = clockProvider.zone().id,
-                            title = "",
-                            body = "",
-                            mood = null,
-                            place = null,
-                            favorite = false,
-                            createdMs = now,
-                            updatedMs = now,
-                            revision = 1,
-                            deletedMs = null,
-                            draftOf = null,
-                            baseRevision = null,
-                            bookId = null,
-                            ordinal = null,
-                            sourceId = null,
-                        )
-                        documents.insert(entity)
                         OpenDraftResult.Ready(
-                            draft = entity.toDraft()!!,
-                            restored = false,
-                            staleBase = false,
-                            currentUpdatedMs = null,
+                            Draft(
+                                id = idGenerator(), draftOf = null, baseRevision = null,
+                                diaryDate = date, minute = DiaryDates.defaultMinute(clockProvider),
+                                zoneId = clockProvider.zone().id, title = "", body = "",
+                                mood = null, place = null, createdMs = now, updatedMs = now, revision = 0,
+                            ),
                         )
                     }
                 }
@@ -298,6 +260,7 @@ class RoomDiaryRepository(
                 title = row.title,
                 preview = EntryRules.previewText(row.preview),
                 updatedMs = row.updatedMs,
+                revision = row.revision,
             )
         }
 
@@ -322,7 +285,11 @@ class RoomDiaryRepository(
                                 it.kind == KIND_ENTRY && it.deletedMs == null && it.draftOf == null
                             }
                         }
-                        val forcedStale = normalized.draftOf != null && original == null
+                        val forcedStale = normalized.draftOf != null &&
+                            (original == null || original.revision != normalized.baseRevision)
+                        if (original != null && documents.getDraftForEntry(original.id) != null) {
+                            return@withTransaction DraftSaveResult.StaleRevision
+                        }
                         val entity = DocumentEntity(
                             id = draftId,
                             kind = KIND_DRAFT,
@@ -339,7 +306,7 @@ class RoomDiaryRepository(
                             revision = 1,
                             deletedMs = null,
                             draftOf = original?.id,
-                            baseRevision = original?.revision,
+                            baseRevision = normalized.baseRevision.takeIf { original != null },
                             bookId = null,
                             ordinal = null,
                             sourceId = null,
@@ -554,25 +521,17 @@ class RoomDiaryRepository(
                     if (draft.revision != expectedRevision) {
                         return@withTransaction DraftDiscardResult.StaleRevision
                     }
-                    documents.deleteDraft(draftId, expectedRevision)
-                    DraftDiscardResult.Success
+                    if (documents.deleteDraft(draftId, expectedRevision) == 1) {
+                        DraftDiscardResult.Success
+                    } else {
+                        DraftDiscardResult.StaleRevision
+                    }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             DraftDiscardResult.Failure(e)
-        }
-    }
-
-    private suspend fun copyChildren(from: String, to: String) {
-        val entryTags = tagDao.tagsOf(from)
-        if (entryTags.isNotEmpty()) {
-            tagDao.insertAll(entryTags.map { DocumentTagEntity(to, it) })
-        }
-        val entryImages = imageDao.imagesOf(from)
-        if (entryImages.isNotEmpty()) {
-            imageDao.insertAll(entryImages.map { DocumentImageEntity(to, it.position, it.sha256) })
         }
     }
 

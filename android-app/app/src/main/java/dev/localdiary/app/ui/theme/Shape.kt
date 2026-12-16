@@ -2,6 +2,10 @@ package dev.localdiary.app.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Spacing and size tokens taken from the reference's layout rules. */
@@ -17,6 +21,14 @@ object InkDimens {
 
     val contentPadding = 23.dp
     val contentPaddingNarrow = 18.dp
+
+    @Composable
+    fun pagePadding(): Dp {
+        val width = LocalWindowInfo.current.containerSize.width
+        return with(LocalDensity.current) {
+            if (width.toDp() < compactWidthBreakpoint) contentPaddingNarrow else contentPadding
+        }
+    }
 
     val heroHeight = 305.dp
     val heroHeightCompact = 253.dp

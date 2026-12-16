@@ -30,6 +30,7 @@ data class DraftSummary(
     val title: String,
     val preview: String,
     val updatedMs: Long,
+    val revision: Long,
 )
 
 /** Immutable snapshot copied on the main thread before entering the write queue. */

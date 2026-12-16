@@ -53,7 +53,7 @@ class DiarySchemaBaselineTest {
         database = room
         val roomSqlite = room.openHelper.writableDatabase
 
-        assertEquals(1, roomSqlite.version)
+        assertEquals(2, roomSqlite.version)
         assertEquals(1, pragmaInt(roomSqlite, "PRAGMA foreign_keys"))
 
         referenceHelper = createReferenceDatabase()
@@ -77,10 +77,10 @@ class DiarySchemaBaselineTest {
 
     @Test
     fun exportedSchemaJsonDescribesAllSixTables() {
-        val schema = JSONObject(readTestAsset("dev.localdiary.app.data.db.DiaryDb/1.json"))
+        val schema = JSONObject(readTestAsset("dev.localdiary.app.data.db.DiaryDb/2.json"))
         assertEquals(1, schema.getInt("formatVersion"))
         val databaseJson = schema.getJSONObject("database")
-        assertEquals(1, databaseJson.getInt("version"))
+        assertEquals(2, databaseJson.getInt("version"))
         val entities = databaseJson.getJSONArray("entities")
         val tableNames = buildSet {
             for (index in 0 until entities.length()) {
@@ -136,10 +136,54 @@ class DiarySchemaBaselineTest {
             assertEquals(BASELINE_DRAFT_ID, reopened.documentDao().getById(BASELINE_DRAFT_ID)?.id)
         }
 
-        assertEquals(1, sqlite.version)
+        assertEquals(2, sqlite.version)
         assertAuditClean(sqlite)
         assertForeignKeysClean(sqlite)
         assertEquals(listOf("ok"), integrityCheck(sqlite))
+    }
+
+    @Test
+    fun migrationRekeysDraftsWithoutBreakingLinksOrMergingCollisions() {
+        val collision = UUID.randomUUID().toString()
+        val old = "draft-$collision"
+        val draft = UUID.randomUUID().toString()
+        val book = UUID.randomUUID().toString()
+        val chapter = UUID.randomUUID().toString()
+        createReferenceDatabase().use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("PRAGMA foreign_keys = ON")
+            for ((id, body) in listOf(collision to "另一篇", old to "正文", "draft-$draft" to "修改", chapter to "快照")) {
+                db.execSQL(
+                    """INSERT INTO document(id,kind,diary_date,minute,zone_id,title,body,favorite,created_ms,updated_ms,revision)
+                    VALUES(?,'ENTRY','2026-12-16',32,'UTC','',?,0,5,5,1)""", arrayOf(id, body),
+                )
+            }
+            db.execSQL("UPDATE document SET kind='DRAFT',draft_of=?,base_revision=1 WHERE id=?", arrayOf(old, "draft-$draft"))
+            db.execSQL("INSERT INTO book VALUES (?, '测试', 'INK', 5)", arrayOf(book))
+            db.execSQL("UPDATE document SET kind='CHAPTER',book_id=?,ordinal=0,source_id=? WHERE id=?",
+                arrayOf(book, old, chapter))
+            db.execSQL("INSERT INTO document_tag VALUES (?, '旅行')", arrayOf(old))
+            db.execSQL("INSERT INTO asset VALUES (?, 'image/jpeg', 1, 1, 1)", arrayOf(TEST_SHA))
+            db.execSQL("INSERT INTO document_image VALUES (?, 0, ?)", arrayOf("draft-$draft", TEST_SHA))
+            db.execSQL("INSERT INTO anchor VALUES (?, 'PROGRESS', 0, 0, 0, 5)", arrayOf(book))
+        }
+        val migrated = Room.databaseBuilder(context, DiaryDb::class.java, referenceDbName)
+            .addMigrations(MIGRATION_1_2).build()
+        database = migrated
+        runBlocking {
+            val docs = migrated.documentDao()
+            val target = docs.getById(draft)!!.draftOf!!
+            assertEquals(4, UUID.fromString(target).version())
+            assertEquals("正文", docs.getById(target)!!.body)
+            assertEquals("另一篇", docs.getById(collision)!!.body)
+            assertEquals("修改", docs.getById(draft)!!.body)
+            assertEquals(listOf("旅行"), migrated.documentTagDao().tagsOf(target))
+            assertEquals(TEST_SHA, migrated.documentImageDao().imagesOf(draft).single().sha256)
+            assertEquals(target, docs.getById(chapter)!!.sourceId)
+            assertEquals(0, migrated.anchorDao().get(book, "PROGRESS")!!.block)
+            assertEquals(null, docs.getById(old))
+        }
+        assertForeignKeysClean(migrated.openHelper.writableDatabase)
     }
 
     private fun createReferenceDatabase(): SupportSQLiteOpenHelper {

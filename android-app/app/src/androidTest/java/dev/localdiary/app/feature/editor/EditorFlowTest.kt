@@ -2,6 +2,11 @@ package dev.localdiary.app.feature.editor
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.domain.model.DraftSaveResult
+import dev.localdiary.app.domain.model.DraftSnapshot
+import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -48,10 +53,10 @@ class EditorFlowTest {
     @Before
     fun setUp() {
         database = Room.inMemoryDatabaseBuilder(context, DiaryDb::class.java).build()
-        repository = RoomDiaryRepository(database, clock) { "flow-entry" }
+        repository = RoomDiaryRepository(database, clock)
     }
 
-    private fun openEditor(entryId: String? = null) {
+    private fun openEditor(entryId: String? = null, hasDraft: Boolean = false) {
         compose.setContent {
             DiaryTheme {
                 EditorRoute(
@@ -68,9 +73,89 @@ class EditorFlowTest {
                 )
             }
         }
+        if (hasDraft) return
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("editor_title").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun discardFromResumePromptRestartsWithOriginalWithoutCreatingAnotherDraft() {
+        val date = LocalDate.of(2026, 12, 16)
+        val id = runBlocking {
+            val entry = repository.createEntry(EntryDraftInput("原文", "山雨", date, 600, "UTC"))
+                as SaveEntryResult.Success
+            val opened = repository.openDraft(entry.entryId, date)
+                as dev.localdiary.app.domain.model.OpenDraftResult.Ready
+            repository.flushDraft(opened.draft.id, 0,
+                dev.localdiary.app.domain.model.DraftSnapshot(
+                    "待放弃", "春风", date, 600, "UTC", draftOf = entry.entryId, baseRevision = 1,
+                ))
+            entry.entryId
+        }
+        openEditor(id, hasDraft = true)
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasText("放弃草稿")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("放弃草稿").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("editor_title").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("原文").assertExists()
+        compose.onNodeWithText("山雨").assertExists()
+        assertEquals(0, runBlocking { repository.drafts().size })
+        assertEquals(1L, runBlocking { repository.getEntry(id) }!!.revision)
+    }
+
+    @Test
+    fun recreateActivityDuringCompletionWhileFirstAutoSaveIsBlocked() {
+        val firstWrite = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val slow = object : DiaryRepository by repository {
+            override suspend fun flushDraft(
+                draftId: String, expectedRevision: Long, snapshot: DraftSnapshot,
+            ): DraftSaveResult {
+                if (firstWrite.complete(Unit)) release.await()
+                return repository.flushDraft(draftId, expectedRevision, snapshot)
+            }
+        }
+        fun attach() {
+            compose.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    DiaryTheme {
+                        EditorRoute(
+                            repository = slow, clockProvider = clock, entryId = null, draftId = null,
+                            initialDate = "2026-12-16", onBack = {},
+                            onSaved = {
+                                savedEntryId = it
+                                savedCount++
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            attach()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("editor_body").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("editor_body").performTextInput("山")
+            compose.waitUntil(5_000) { firstWrite.isCompleted }
+            compose.onNodeWithTag("editor_body").performTextInput("雨")
+            compose.onNodeWithText("完成").performClick()
+            compose.activityRule.scenario.recreate()
+            attach()
+            compose.onNodeWithText("正在完成…").assertExists()
+        } finally {
+            release.complete(Unit)
+        }
+        compose.waitUntil(8_000) { savedEntryId != null }
+        compose.waitForIdle()
+        assertEquals(1, savedCount)
+        assertEquals("山雨", runBlocking { repository.getEntry(savedEntryId!!) }!!.body)
+        assertEquals(1, runBlocking { repository.timeline(null).size })
+        assertEquals(0, runBlocking { repository.drafts().size })
     }
 
     @After

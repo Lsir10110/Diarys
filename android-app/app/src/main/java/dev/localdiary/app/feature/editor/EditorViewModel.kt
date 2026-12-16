@@ -4,7 +4,12 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -51,6 +56,8 @@ enum class EditorError {
     INVALID_TIME,
     MISSING,
     LOAD_FAILED,
+    COMPOSING,
+    BUSY,
     SAVE_FAILED,
     STALE_REVISION,
 }
@@ -77,6 +84,7 @@ data class EditorUiState(
     val tags: List<String> = emptyList(),
     val images: List<String> = emptyList(),
     val restored: Boolean = false,
+    val resumePrompt: Boolean = false,
     val dirty: Boolean = false,
     val pending: Boolean = false,
     val saving: Boolean = false,
@@ -100,6 +108,9 @@ class EditorViewModel(
     private val entryId: String?,
     private val draftId: String?,
     private val initialDate: String?,
+    private val handle: SavedStateHandle? = null,
+    private val sessions: EditorSessions? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : ViewModel() {
     private val _state = MutableStateFlow(EditorUiState())
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
@@ -151,6 +162,14 @@ class EditorViewModel(
     private var sessionClosed = false
     private val saveSignals = Channel<Unit>(Channel.CONFLATED)
     private val writeMutex = Mutex()
+    private var lease: String? = null
+    private var stoppingWrite: kotlinx.coroutines.Job? = null
+
+    override fun onCleared() {
+        val key = lease ?: return
+        val job = stoppingWrite
+        if (job == null) sessions?.release(key) else job.invokeOnCompletion { sessions?.release(key) }
+    }
 
     init {
         viewModelScope.launch { initialize() }
@@ -159,14 +178,23 @@ class EditorViewModel(
     private suspend fun initialize() {
         _state.update { it.copy(loading = true, missing = false, error = null) }
         try {
-            val result = if (draftId != null) {
-                repository.openDraftById(draftId)
-            } else {
+            val resumeId = handle?.get<String>("activeDraft")
+            val targetId = draftId ?: resumeId
+            val found = targetId?.let { repository.openDraftById(it) }
+            val result = if (found == null || (found == OpenDraftResult.NotFound && draftId == null)) {
                 val date = initialDate?.let(DiaryDates::parseDate) ?: clockProvider.today()
                 repository.openDraft(entryId, date)
-            }
+            } else found
             when (result) {
-                is OpenDraftResult.Ready -> applyDraft(result)
+                is OpenDraftResult.Ready -> {
+                    val key = result.draft.draftOf ?: result.draft.id
+                    if (sessions != null && lease != key && !sessions.acquire(key)) {
+                        _state.update { it.copy(loading = false, error = EditorError.BUSY) }
+                        return
+                    }
+                    lease = key
+                    applyDraft(result, entryId != null && result.restored && result.draft.id != resumeId)
+                }
                 OpenDraftResult.NotFound -> _state.update {
                     it.copy(
                         loading = false,
@@ -185,10 +213,11 @@ class EditorViewModel(
         }
     }
 
-    private fun applyDraft(result: OpenDraftResult.Ready) {
+    private fun applyDraft(result: OpenDraftResult.Ready, askResume: Boolean) {
         val draft = result.draft
         titleState.setTextAndPlaceCursorAtEnd(draft.title)
         bodyState.setTextAndPlaceCursorAtEnd(draft.body)
+        if (!askResume) handle?.set("activeDraft", draft.id)
         initialTitle = draft.title
         initialBody = draft.body
         initialDateText = DiaryDates.formatDate(draft.diaryDate)
@@ -215,6 +244,7 @@ class EditorViewModel(
             tags = draft.tags,
             images = draft.images,
             restored = result.restored,
+            resumePrompt = askResume,
             dirty = false,
             savedAtMs = draft.updatedMs.takeIf { draft.revision > 0 },
             titleLength = DraftRules.codePointCount(draft.title),
@@ -222,11 +252,40 @@ class EditorViewModel(
             staleBase = result.staleBase,
             currentUpdatedMs = result.currentUpdatedMs,
         )
+        if (!askResume) startObservers()
+    }
+
+    private fun startObservers() {
         if (!observersStarted) {
             observersStarted = true
             viewModelScope.launch { observeChanges() }
             viewModelScope.launch { saveLoop() }
         }
+    }
+
+    fun continueExisting() {
+        if (!_state.value.resumePrompt || _state.value.completing) return
+        handle?.set("activeDraft", _state.value.draftId)
+        _state.update { it.copy(resumePrompt = false, error = null) }
+        startObservers()
+    }
+
+    fun discardExisting() {
+        val st = _state.value
+        if (!st.resumePrompt || st.completing || st.draftId == null) return
+        _state.update { it.copy(completing = true) }
+        viewModelScope.launch {
+            if (discardCurrent(st.draftId)) {
+                _state.value = EditorUiState()
+                initialize()
+            }
+        }
+    }
+
+    fun retrySave() {
+        if (_state.value.error != EditorError.SAVE_FAILED) return
+        _state.update { it.copy(error = null) }
+        if (changeSeq > ackedSeq) saveSignals.trySend(Unit)
     }
 
     fun retryLoad() {
@@ -285,7 +344,7 @@ class EditorViewModel(
         val metadataFlow = _state
             .map { Triple(it.dateText, it.timeText, it.zoneId) }
             .distinctUntilChanged()
-        var lastContent: ContentKey? = null
+        var lastContent = ContentKey(initialTitle, initialBody, initialDateText, initialTimeText, initialZoneId)
         var wasComposing = false
         combine(textFlow, metadataFlow) { text, metadata ->
             ObservedText(
@@ -305,7 +364,7 @@ class EditorViewModel(
                 observed.timeText,
                 observed.zoneId,
             )
-            val changed = lastContent != null && content != lastContent
+            val changed = content != lastContent
             val composing = observed.titleComposing || observed.bodyComposing
             val st = _state.value
             lastContent = content
@@ -315,7 +374,7 @@ class EditorViewModel(
                     return@collect
                 }
                 changeSeq += 1
-                val now = System.nanoTime()
+                val now = nanoTime()
                 lastChangeAtNanos = now
                 if (firstPendingAtNanos == null) firstPendingAtNanos = now
                 val dirty = computeDirty(observed)
@@ -394,7 +453,7 @@ class EditorViewModel(
                 if (changeSeq <= ackedSeq) break
                 val currentObserved = observed()
                 if (currentObserved.titleComposing || currentObserved.bodyComposing) break
-                val nowNanos = System.nanoTime()
+                val nowNanos = nanoTime()
                 val first = firstPendingAtNanos ?: lastChangeAtNanos
                 val deadline = minOf(
                     lastChangeAtNanos + DEBOUNCE_NANOS,
@@ -412,56 +471,20 @@ class EditorViewModel(
                 }
                 val snapshot = (parsed as SnapshotParse.Ok).snapshot
                 val seqAtStart = changeSeq
-                val result = writeMutex.withLock {
-                    if (sessionClosed || _state.value.completing || _state.value.exitNow ||
-                        _state.value.savedEntryId != null
-                    ) {
-                        return@withLock null
-                    }
+                val ok = writeMutex.withLock {
+                    val latest = _state.value
+                    if (sessionClosed || latest.completing || latest.exitNow || latest.exitPrompt ||
+                        latest.savedEntryId != null || seqAtStart <= ackedSeq
+                    ) return@withLock false
+                    if (seqAtStart != changeSeq) return@withLock true
                     _state.update { it.copy(saving = true) }
                     try {
-                        repository.flushDraft(
-                            draftId = st.draftId,
-                            expectedRevision = _state.value.expectedRevision,
-                            snapshot = snapshot,
-                        )
+                        performFlushLocked(st.draftId, snapshot, seqAtStart)
                     } finally {
                         _state.update { it.copy(saving = false) }
                     }
                 }
-                if (result == null) break
-                when (result) {
-                    is DraftSaveResult.Success -> {
-                        savedSnapshot = snapshot
-                        ackedSeq = maxOf(ackedSeq, seqAtStart)
-                        if (ackedSeq >= changeSeq) firstPendingAtNanos = null
-                        _state.update {
-                            it.copy(
-                                expectedRevision = result.revision,
-                                savedAtMs = result.updatedMs,
-                                staleBase = result.staleBase,
-                                currentUpdatedMs = result.currentUpdatedMs,
-                                pending = ackedSeq < changeSeq,
-                            )
-                        }
-                    }
-                    is DraftSaveResult.Invalid -> {
-                        _state.update { it.copy(error = result.error.toEditorError()) }
-                        break
-                    }
-                    DraftSaveResult.NotFound -> {
-                        _state.update { it.copy(error = EditorError.SAVE_FAILED) }
-                        break
-                    }
-                    DraftSaveResult.StaleRevision -> {
-                        _state.update { it.copy(error = EditorError.STALE_REVISION) }
-                        break
-                    }
-                    is DraftSaveResult.Failure -> {
-                        _state.update { it.copy(error = EditorError.SAVE_FAILED) }
-                        break
-                    }
-                }
+                if (!ok) break
             }
         }
     }
@@ -517,12 +540,18 @@ class EditorViewModel(
         }
     }
 
-    private suspend fun settleComposition() {
-        withTimeoutOrNull(1200) {
+    private suspend fun settleComposition(): Boolean {
+        val settled = withTimeoutOrNull(1200) {
             snapshotFlow {
                 titleState.composition != null || bodyState.composition != null
             }.first { !it }
         }
+        if (settled == null) {
+            _state.update { it.copy(completing = false, error = EditorError.COMPOSING) }
+            saveSignals.trySend(Unit)
+            return false
+        }
+        return true
     }
 
     fun complete() {
@@ -534,19 +563,12 @@ class EditorViewModel(
         }
         val current = observed()
         val dirty = computeDirty(current)
-        if (!st.restored && !dirty) {
+        if (!st.restored && !dirty && !current.titleComposing && !current.bodyComposing) {
             if (st.draftOf == null && current.title.isBlank() && current.body.isBlank()) {
                 _state.update { it.copy(error = EditorError.EMPTY) }
                 return
             }
-            _state.update { it.copy(completing = true, error = null, exitPrompt = false) }
-            viewModelScope.launch {
-                sessionClosed = true
-                writeMutex.withLock {
-                    repository.discardDraft(st.draftId, _state.value.expectedRevision)
-                }
-                _state.update { it.copy(completing = false, exitNow = true) }
-            }
+            discardAndExit()
             return
         }
         _state.update { it.copy(completing = true, error = null, exitPrompt = false, conflict = null) }
@@ -554,7 +576,7 @@ class EditorViewModel(
     }
 
     private suspend fun completeInternal(draftId: String) {
-        settleComposition()
+        if (!settleComposition()) return
         writeMutex.withLock {
             if (sessionClosed) return@withLock
             val currentObserved = observed()
@@ -630,12 +652,15 @@ class EditorViewModel(
         }
     }
 
+    // The date/time dialogs own partial input. Only a confirmed value enters the save queue.
     fun onDateChange(value: String) {
+        val date = DiaryDates.parseDate(value) ?: return
         val st = _state.value
         if (st.loading || st.missing || st.completing || st.savedEntryId != null) return
         _state.update {
             it.copy(
-                dateText = value,
+                dateText = DiaryDates.formatDate(date),
+                diaryDate = date,
                 zoneId = clockProvider.zone().id,
                 error = null,
             )
@@ -645,7 +670,8 @@ class EditorViewModel(
     fun onTimeChange(value: String) {
         val st = _state.value
         if (st.loading || st.missing || st.completing || st.savedEntryId != null) return
-        _state.update { it.copy(timeText = value, error = null) }
+        val minute = DiaryDates.parseMinute(value) ?: return
+        _state.update { it.copy(timeText = DiaryDates.formatMinute(minute), minute = minute, error = null) }
     }
 
     fun requestExit() {
@@ -656,20 +682,10 @@ class EditorViewModel(
             return
         }
         val current = observed()
-        if (!computeDirty(current)) {
-            if (st.draftId != null && !st.restored) {
-                _state.update { it.copy(completing = true, error = null) }
-                viewModelScope.launch {
-                    sessionClosed = true
-                    writeMutex.withLock {
-                        repository.discardDraft(st.draftId, _state.value.expectedRevision)
-                    }
-                    _state.update { it.copy(completing = false, exitNow = true) }
-                }
-            } else {
-                sessionClosed = true
-                _state.update { it.copy(exitNow = true) }
-            }
+        if (!computeDirty(current) && !current.titleComposing && !current.bodyComposing) {
+            // Reverting a restored draft may still need to undo an already persisted edit.
+            // Queue behind any in-flight write before comparing with the acknowledged snapshot.
+            if (st.restored) keepDraftAndExit() else discardAndExit()
             return
         }
         _state.update { it.copy(exitPrompt = true, error = null) }
@@ -677,6 +693,7 @@ class EditorViewModel(
 
     fun dismissExitPrompt() {
         _state.update { it.copy(exitPrompt = false) }
+        if (changeSeq > ackedSeq) saveSignals.trySend(Unit)
     }
 
     fun keepDraftAndExit() {
@@ -684,7 +701,7 @@ class EditorViewModel(
         if (st.completing || st.draftId == null || st.savedEntryId != null) return
         _state.update { it.copy(exitPrompt = false, completing = true, error = null) }
         viewModelScope.launch {
-            settleComposition()
+            if (!settleComposition()) return@launch
             val ok = writeMutex.withLock {
                 val parsed = parseSnapshot(observed())
                 if (parsed is SnapshotParse.Invalid) {
@@ -713,30 +730,30 @@ class EditorViewModel(
         }
     }
 
+    private suspend fun discardCurrent(id: String): Boolean = writeMutex.withLock {
+        val revision = _state.value.expectedRevision
+        if (revision == 0L) return@withLock true
+        when (repository.discardDraft(id, revision)) {
+            DraftDiscardResult.Success -> true
+            DraftDiscardResult.StaleRevision -> {
+                _state.update { it.copy(completing = false, error = EditorError.STALE_REVISION) }
+                false
+            }
+            is DraftDiscardResult.Failure -> {
+                _state.update { it.copy(completing = false, error = EditorError.SAVE_FAILED) }
+                false
+            }
+        }
+    }
+
     fun discardAndExit() {
         val st = _state.value
-        if (st.completing || st.draftId == null) return
+        if (st.completing || st.draftId == null || sessionClosed) return
         _state.update { it.copy(exitPrompt = false, completing = true, error = null) }
         viewModelScope.launch {
-            val ok = writeMutex.withLock {
-                val draftId = _state.value.draftId ?: return@withLock true
-                when (repository.discardDraft(draftId, _state.value.expectedRevision)) {
-                    DraftDiscardResult.Success -> true
-                    DraftDiscardResult.StaleRevision -> {
-                        _state.update { it.copy(error = EditorError.STALE_REVISION) }
-                        false
-                    }
-                    is DraftDiscardResult.Failure -> {
-                        _state.update { it.copy(error = EditorError.SAVE_FAILED) }
-                        false
-                    }
-                }
-            }
-            if (ok) {
+            if (discardCurrent(st.draftId)) {
                 sessionClosed = true
                 _state.update { it.copy(completing = false, exitNow = true) }
-            } else {
-                _state.update { it.copy(completing = false) }
             }
         }
     }
@@ -750,7 +767,7 @@ class EditorViewModel(
         if (st.completing || st.draftId == null) return
         _state.update { it.copy(conflict = null, completing = true, error = null) }
         viewModelScope.launch {
-            settleComposition()
+            if (!settleComposition()) return@launch
             val ok = writeMutex.withLock {
                 val parsed = parseSnapshot(observed())
                 if (parsed is SnapshotParse.Invalid) {
@@ -844,9 +861,10 @@ class EditorViewModel(
             return
         }
         if (observed().let { it.titleComposing || it.bodyComposing }) return
-        if (changeSeq <= ackedSeq) return
+        val snapshot = (parseSnapshot(observed()) as? SnapshotParse.Ok)?.snapshot ?: return
+        if (changeSeq <= ackedSeq && snapshot == savedSnapshot && !st.saving) return
         val seq = changeSeq
-        viewModelScope.launch {
+        stoppingWrite = (sessions?.scope ?: viewModelScope).launch {
             writeMutex.withLock {
                 val now = _state.value
                 if (sessionClosed || now.completing || now.exitNow ||
@@ -854,13 +872,10 @@ class EditorViewModel(
                 ) {
                     return@withLock
                 }
-                val latest = observed()
-                if (latest.titleComposing || latest.bodyComposing) return@withLock
-                val parsed = parseSnapshot(latest) as? SnapshotParse.Ok ?: return@withLock
-                if (parsed.snapshot == savedSnapshot && seq <= ackedSeq) return@withLock
+                if (seq < changeSeq || (snapshot == savedSnapshot && seq <= ackedSeq)) return@withLock
                 _state.update { it.copy(saving = true) }
                 try {
-                    performFlushLocked(st.draftId, parsed.snapshot, seq)
+                    performFlushLocked(st.draftId, snapshot, seq)
                 } finally {
                     _state.update { it.copy(saving = false) }
                 }
@@ -906,6 +921,7 @@ class EditorViewModel(
             entryId: String?,
             draftId: String?,
             initialDate: String?,
+            sessions: EditorSessions? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 EditorViewModel(
@@ -914,8 +930,19 @@ class EditorViewModel(
                     entryId = entryId,
                     draftId = draftId,
                     initialDate = initialDate,
+                    handle = createSavedStateHandle(),
+                    sessions = sessions,
                 )
             }
         }
     }
+}
+
+/** One writer per entry (or independent draft) across navigation stacks and windows. */
+class EditorSessions {
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val active = mutableSetOf<String>()
+
+    @Synchronized fun acquire(key: String): Boolean = active.add(key)
+    @Synchronized fun release(key: String) { active.remove(key) }
 }

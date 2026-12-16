@@ -71,9 +71,9 @@ class DraftRepositoryTest {
         assertEquals(listOf(TEST_SHA), opened.draft.images)
 
         val again = repository.openDraft(entryId, date) as OpenDraftResult.Ready
-        assertTrue(again.restored)
-        assertEquals(opened.draft.id, again.draft.id)
-        assertEquals(1, repository.drafts().size)
+        assertFalse(again.restored)
+        assertEquals(0L, again.draft.revision)
+        assertTrue(repository.drafts().isEmpty())
 
         clock.instant = Instant.parse("2026-12-16T02:00:01Z")
         val flushed = repository.flushDraft(
@@ -93,7 +93,8 @@ class DraftRepositoryTest {
                 images = listOf(TEST_SHA_2, TEST_SHA),
             ),
         ) as DraftSaveResult.Success
-        assertEquals(2L, flushed.revision)
+        assertEquals(1L, flushed.revision)
+        assertTrue((repository.openDraft(entryId, date) as OpenDraftResult.Ready).restored)
         assertFalse(flushed.staleBase)
 
         val untouched = repository.getEntry(entryId)!!
@@ -132,7 +133,7 @@ class DraftRepositoryTest {
         clock.instant = Instant.parse("2026-12-16T02:00:01Z")
         val flushed = repository.flushDraft(
             opened.draft.id,
-            1L,
+            opened.draft.revision,
             DraftSnapshot(
                 title = "草稿新标题",
                 body = "草稿新正文",
@@ -168,13 +169,13 @@ class DraftRepositoryTest {
         assertEquals("草稿新标题", stale.draft.title)
 
         val savedAsNew = repository.saveDraftAsNew(opened.draft.id, flushed.revision)
-        assertEquals(DraftCommitResult.Success(opened.draft.id, 3), savedAsNew)
+        assertEquals(DraftCommitResult.Success(opened.draft.id, 2), savedAsNew)
         val newEntry = repository.getEntry(opened.draft.id)!!
         assertEquals("草稿新标题", newEntry.title)
         assertEquals("草稿新正文", newEntry.body)
         assertEquals("CALM", newEntry.mood)
         assertEquals("苏州", newEntry.place)
-        assertEquals(3L, newEntry.revision)
+        assertEquals(2L, newEntry.revision)
         assertFalse(newEntry.favorite)
         assertEquals("外部修改", repository.getEntry(originalId)!!.title)
         assertEquals(listOf("新标签"), database.documentTagDao().tagsOf(opened.draft.id))
@@ -189,7 +190,7 @@ class DraftRepositoryTest {
         clock.instant = Instant.parse("2026-12-16T02:00:01Z")
         val flushed = repository.flushDraft(
             opened.draft.id,
-            1L,
+            opened.draft.revision,
             opened.draft.toSnapshot().copy(title = "未完成"),
         ) as DraftSaveResult.Success
 
@@ -213,27 +214,27 @@ class DraftRepositoryTest {
 
         assertEquals(
             DraftSaveResult.Invalid(EntryValidationError.TooLong(EntryField.TITLE, 80)),
-            repository.flushDraft(draftId, 1L, opened.draft.toSnapshot().copy(title = "a".repeat(81))),
+            repository.flushDraft(draftId, 0L, opened.draft.toSnapshot().copy(title = "a".repeat(81))),
         )
-        assertEquals("", database.documentDao().getById(draftId)!!.title)
+        assertEquals(null, database.documentDao().getById(draftId))
 
         clock.instant = Instant.parse("2026-12-16T02:00:01Z")
         val first = repository.flushDraft(
             draftId,
-            1L,
+            0L,
             opened.draft.toSnapshot().copy(title = "第一篇", body = "正文一"),
         ) as DraftSaveResult.Success
-        assertEquals(2L, first.revision)
+        assertEquals(1L, first.revision)
         assertEquals(
             DraftSaveResult.StaleRevision,
-            repository.flushDraft(draftId, 1L, opened.draft.toSnapshot().copy(body = "旧回调")),
+            repository.flushDraft(draftId, 0L, opened.draft.toSnapshot().copy(body = "旧回调")),
         )
         assertEquals("第一篇", repository.openDraftById(draftId).let {
             (it as OpenDraftResult.Ready).draft.title
         })
 
         val committed = repository.commitDraft(draftId, first.revision)
-        assertEquals(DraftCommitResult.Success(draftId, 3), committed)
+        assertEquals(DraftCommitResult.Success(draftId, 2), committed)
         assertEquals("ENTRY", database.documentDao().getById(draftId)!!.kind)
         assertEquals(
             DraftSaveResult.NotFound,
@@ -248,11 +249,11 @@ class DraftRepositoryTest {
     fun firstFlushWithRevisionZeroCreatesDraftAndDraftBoxOrdersNonEmptyOnly() = runBlocking {
         val entryId = (repository.createEntry(input(title = "原文", body = "原正文")) as SaveEntryResult.Success).entryId
         val started = repository.openDraft(entryId, date) as OpenDraftResult.Ready
-        database.documentDao().deleteDraft(started.draft.id, started.draft.revision)
+        assertEquals(0L, started.draft.revision)
 
         clock.instant = Instant.parse("2026-12-16T02:00:02Z")
         val adopted = repository.flushDraft(
-            "draft-from-zero",
+            started.draft.id,
             0L,
             DraftSnapshot(
                 title = "首次落盘",
@@ -266,14 +267,14 @@ class DraftRepositoryTest {
         ) as DraftSaveResult.Success
         assertEquals(1L, adopted.revision)
         assertFalse(adopted.staleBase)
-        val restored = repository.openDraftById("draft-from-zero") as OpenDraftResult.Ready
+        val restored = repository.openDraftById(started.draft.id) as OpenDraftResult.Ready
         assertEquals(entryId, restored.draft.draftOf)
         assertEquals(1L, restored.draft.baseRevision)
 
         val blank = repository.openDraft(null, date) as OpenDraftResult.Ready
         assertEquals(listOf("首次落盘"), repository.drafts().map { it.title })
         clock.instant = Instant.parse("2026-12-16T02:00:03Z")
-        repository.flushDraft("draft-from-zero", 1L, restored.draft.toSnapshot().copy(body = "更新的草稿"))
+        repository.flushDraft(started.draft.id, 1L, restored.draft.toSnapshot().copy(body = "更新的草稿"))
         clock.instant = Instant.parse("2026-12-16T02:00:04Z")
         repository.flushDraft(
             blank.draft.id,
@@ -298,7 +299,7 @@ class DraftRepositoryTest {
         )
         val failedFlush = repository.flushDraft(
             opened.draft.id,
-            1L,
+            opened.draft.revision,
             opened.draft.toSnapshot().copy(
                 title = "不应落盘",
                 body = "也不应落盘",
@@ -306,16 +307,14 @@ class DraftRepositoryTest {
             ),
         )
         assertTrue(failedFlush is DraftSaveResult.Failure)
-        val afterFailedFlush = (repository.openDraftById(opened.draft.id) as OpenDraftResult.Ready).draft
-        assertEquals("原文", afterFailedFlush.title)
-        assertEquals(1L, afterFailedFlush.revision)
-        assertTrue(afterFailedFlush.tags.isEmpty())
+        assertEquals(OpenDraftResult.NotFound, repository.openDraftById(opened.draft.id))
+        assertEquals("原文", repository.getEntry(originalId)!!.title)
 
         database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_draft_tag")
         clock.instant = Instant.parse("2026-12-16T02:00:01Z")
         val flushed = repository.flushDraft(
             opened.draft.id,
-            1L,
+            opened.draft.revision,
             opened.draft.toSnapshot().copy(title = "新标题", body = "新正文", tags = listOf("新标签")),
         ) as DraftSaveResult.Success
 
@@ -335,6 +334,35 @@ class DraftRepositoryTest {
         assertEquals("新标题", draft.title)
         assertEquals(flushed.revision, draft.revision)
         assertEquals(listOf("新标签"), draft.tags)
+    }
+
+    @Test
+    fun lazyInsertPreservesOpeningRevisionAndMetadataOnlyDraftIsVisible() = runBlocking {
+        val repo = RoomDiaryRepository(database, clock)
+        val original = repo.createEntry(input("原文", "旧版")) as SaveEntryResult.Success
+        val opened = (repo.openDraft(original.entryId, date) as OpenDraftResult.Ready).draft
+        assertEquals(0L, opened.revision)
+        assertEquals(null, database.documentDao().getById(opened.id))
+        repo.updateEntry(original.entryId, 1L, input("新版本", "新版"))
+        val saved = repo.flushDraft(opened.id, 0, opened.toSnapshot().copy(body = "我的修改"))
+            as DraftSaveResult.Success
+        assertTrue(saved.staleBase)
+        assertTrue(repo.commitDraft(opened.id, 1) is DraftCommitResult.Conflict)
+        assertEquals("新版", repo.getEntry(original.entryId)!!.body)
+        val copy = repo.saveDraftAsNew(opened.id, 1) as DraftCommitResult.Success
+        assertEquals(4, java.util.UUID.fromString(copy.entryId).version())
+        val blank = (repo.openDraft(null, date) as OpenDraftResult.Ready).draft
+        assertTrue(repo.drafts().isEmpty())
+        repo.flushDraft(blank.id, 0, blank.toSnapshot().copy(minute = 1))
+        assertEquals(blank.id, repo.drafts().single().id)
+        assertEquals(1L, repo.drafts().single().revision)
+        assertEquals(DraftDiscardResult.Success, repo.discardDraft(blank.id, 1))
+    }
+
+    @Test
+    fun textAfterLongBlankPrefixDoesNotBecomeAnImageTitle() = runBlocking {
+        repository.createEntry(input("", "\n".repeat(110) + "清晨"))
+        assertEquals("清晨", repository.timeline(null).single().preview)
     }
 
     private fun input(title: String, body: String) = EntryDraftInput(

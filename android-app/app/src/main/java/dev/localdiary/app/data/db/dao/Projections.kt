@@ -56,4 +56,6 @@ data class DraftListItem(
     val preview: String,
     @ColumnInfo(name = "updated_ms")
     val updatedMs: Long,
+    @ColumnInfo(name = "revision")
+    val revision: Long,
 )

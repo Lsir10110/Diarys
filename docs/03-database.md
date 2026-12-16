@@ -50,7 +50,7 @@ SQLite 唯一索引允许多个 NULL，`uq_draft` 只限制同一原文的编辑
 ## 3. Room 落地清单
 
 - 使用 @Entity(tableName=...)、@ColumnInfo(name=...) 精确对应表列。索引按 DDL 显式命名，联合主键顺序保持一致。声明全部 @ForeignKey，特别是自引用、CASCADE、RESTRICT 和复合父键。不可空属性不提供数据库默认值，新增记录显式填满。
-- @Database(version=1, exportSchema=true) 纳入六个实体。提交 `app/schemas/…/1.json`。开发库由 Room 创建，不要在 Room 的 onCreate 里重复执行 DDL、BEGIN 或 PRAGMA user_version。
+- @Database(version=2, exportSchema=true) 纳入六个实体。保留 `app/schemas/…/1.json` 和 `2.json`。开发库由 Room 创建，不要在 Room 的 onCreate 里重复执行 DDL、BEGIN 或 PRAGMA user_version。
 - 将 [queries.sql](sql/queries.sql) 中每段命名 SQL 分别映射为 DAO。SELECT 返回投影或 Flow，UPDATE/DELETE 返回受影响行数。INSERT SELECT 后以同事务的 changes() 或按主键查询验证确实插入一行。异常要抛出事务再转换错误。
 - [audit.sql](sql/audit.sql) 在导入前的临时库、正式导入提交前、迁移测试中执行，预期零行。另跑 PRAGMA foreign_key_check 预期零行，PRAGMA integrity_check 预期单行 ok。全库检查放后台，避免每次启动阻塞。
 - 首次 Room 构建比较 table_info、foreign_key_list、index_list/index_info 与参考库，忽略 Room 内部表、SQLite 自动索引名和 SQL 空白。空表数据导入、备份再导入均过关后标记 T02 完成。
@@ -85,4 +85,6 @@ SQLite 唯一索引允许多个 NULL，`uq_draft` 只限制同一原文的编辑
 
 正式数据库版本、备份格式版本、阅读排版版本分别演进。升级前保留历史 schema。每次表结构变更递增 Room 版本，编写 Migration，按新建表 → 明确列映射拷贝 → 校验计数与外键 → 切换表和索引的顺序执行。列数据回填要有可解释的默认值。首次发布后每次升级测试最老支持版本、上一个版本及逐级路径。
 
-MigrationTestHelper 既验证结构，也要自行断言正文、图片摘要、草稿基准、书和锚点。迁移出错保留原库，提示重试或使用兼容版本。禁止 fallbackToDestructiveMigration，禁止降级时清空数据库。V1 没有虚构的历史迁移，首版提交 schema 和带数据的基线测试。
+MigrationTestHelper 既验证结构，也要自行断言正文、图片摘要、草稿基准、书和锚点。迁移出错保留原库，提示重试或使用兼容版本。禁止 fallbackToDestructiveMigration，禁止降级时清空数据库。本机 Room 版本 2 与备份格式 V1 分开演进。T05.1 的 1→2 为数据迁移，六表结构不变，参考 DDL 保留为 V1 基线。
+
+旧编辑器生成的 `draft-<UUID>` 在转为正式日记后仍带前缀。升级时复用可用的 UUID 后缀，遇到冲突或不合法的后缀则分配新的 UUID v4。迁移事务同步改写编辑来源、章节来源、标签和图片关联，保持章节序号、进度和书签。保留旧空草稿，交由用户明确放弃。新写入由 kind 判断类型。不得直接去前缀覆盖已存在的记录。

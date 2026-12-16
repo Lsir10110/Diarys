@@ -40,6 +40,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.localdiary.app.BuildConfig
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -92,7 +96,6 @@ fun TimelineRoute(
 ) {
     val viewModel: TimelineViewModel = viewModel(factory = TimelineViewModel.factory(repository))
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
     TimelineScreen(
         state = state,
@@ -119,7 +122,15 @@ fun TimelineScreen(
     onOpenDrafts: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
 ) {
-    val today = remember(clockProvider) { clockProvider.today() }
+    var today by remember(clockProvider) { mutableStateOf(clockProvider.today()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { today = clockProvider.today() }
+    LaunchedEffect(clockProvider) {
+        while (true) {
+            val midnight = today.plusDays(1).atStartOfDay(clockProvider.zone()).toInstant()
+            delay(java.time.Duration.between(clockProvider.now(), midnight).toMillis().coerceIn(1000, 60000))
+            today = clockProvider.today()
+        }
+    }
     val colors = Ink.colors
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -355,6 +366,7 @@ private fun TimelineFooter(
     onLoadMore: () -> Unit,
 ) {
     val colors = Ink.colors
+    if (state.refreshing) return
     if (state.loadMoreError) {
         Column(
             modifier = Modifier
@@ -732,7 +744,7 @@ private fun EmptyGuide(
             onClick = onRestore,
         )
         Spacer(Modifier.height(10.dp))
-        TextButton(onClick = onOpenTurnLab) {
+        if (BuildConfig.DEBUG) TextButton(onClick = onOpenTurnLab) {
             Text(
                 text = "翻页试验（T03）",
                 style = InkType.chip,

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.model.DraftSummary
+import dev.localdiary.app.domain.model.DraftDiscardResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,25 @@ class DraftsViewModel(
             try {
                 val drafts = repository.drafts()
                 _state.value = DraftsUiState(loading = false, drafts = drafts, error = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(loading = false, error = true) }
+            }
+        }
+    }
+
+    fun discard(draft: DraftSummary) {
+        if (_state.value.loading) return
+        refreshJob?.cancel()
+        _state.update { it.copy(loading = true) }
+        refreshJob = viewModelScope.launch {
+            val result = repository.discardDraft(draft.id, draft.revision)
+            try {
+                val drafts = repository.drafts()
+                _state.value = DraftsUiState(
+                    loading = false, drafts = drafts, error = result != DraftDiscardResult.Success,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -18,6 +18,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +49,7 @@ import dev.localdiary.app.domain.EntryRules
 import dev.localdiary.app.domain.model.DraftSummary
 import dev.localdiary.app.ui.components.DiaryTopBar
 import dev.localdiary.app.ui.theme.Ink
+import dev.localdiary.app.ui.theme.InkDimens
 import dev.localdiary.app.ui.theme.InkRadius
 import dev.localdiary.app.ui.theme.InkType
 import java.time.Instant
@@ -69,6 +75,7 @@ fun DraftsRoute(
         onBack = onBack,
         onOpenDraft = onOpenDraft,
         onRetry = viewModel::refresh,
+        onDiscard = viewModel::discard,
         modifier = modifier,
     )
 }
@@ -80,9 +87,28 @@ fun DraftsScreen(
     onBack: () -> Unit,
     onOpenDraft: (String) -> Unit,
     onRetry: () -> Unit,
+    onDiscard: (DraftSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
+    var confirm by remember { mutableStateOf<DraftSummary?>(null) }
+    confirm?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            containerColor = colors.background,
+            title = { Text(stringResource(R.string.discard_existing), style = InkType.sectionHeading) },
+            text = { Text(stringResource(R.string.discard_message), color = colors.muted) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    onDiscard(draft)
+                }) { Text(stringResource(R.string.discard_existing), color = colors.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -158,6 +184,7 @@ fun DraftsScreen(
                             draft = draft,
                             zone = zone,
                             onClick = { onOpenDraft(draft.id) },
+                            onDiscard = { confirm = draft },
                         )
                         HorizontalDivider(color = colors.edge)
                     }
@@ -172,7 +199,7 @@ private fun DraftsCenteredMessage(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 23.dp, vertical = 64.dp),
+            .padding(horizontal = InkDimens.pagePadding(), vertical = 64.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -185,6 +212,7 @@ private fun DraftRow(
     draft: DraftSummary,
     zone: ZoneId,
     onClick: () -> Unit,
+    onDiscard: () -> Unit,
 ) {
     val colors = Ink.colors
     val diaryTime = "${DiaryDates.formatDate(draft.diaryDate)} ${DiaryDates.formatMinute(draft.minute)}"
@@ -194,15 +222,23 @@ private fun DraftRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 23.dp, vertical = 16.dp),
+            .padding(horizontal = InkDimens.pagePadding(), vertical = 16.dp),
     ) {
-        Text(
-            text = EntryRules.displayTitle(draft.title, draft.preview),
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (draft.title.isBlank() && draft.preview.isBlank()) {
+                    stringResource(R.string.draft_untitled)
+                } else EntryRules.displayTitle(draft.title, draft.preview),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onDiscard) {
+                Text(stringResource(R.string.discard_existing), color = colors.accent, style = InkType.chip)
+            }
+        }
         if (draft.preview.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(

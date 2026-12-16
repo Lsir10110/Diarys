@@ -8,6 +8,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.localdiary.app.AppContainer
+import dev.localdiary.app.BuildConfig
 import dev.localdiary.app.feature.detail.DetailRoute
 import dev.localdiary.app.feature.drafts.DraftsRoute
 import dev.localdiary.app.feature.editor.EditorRoute
@@ -96,6 +97,7 @@ fun DiaryNavHost(
                 entryId = entryId,
                 draftId = draftId,
                 initialDate = date,
+                sessions = container.editorSessions,
                 onBack = { navController.popBackStack() },
                 onOpenEntry = { originalId ->
                     navController.navigate(Routes.detail(originalId))
@@ -108,7 +110,7 @@ fun DiaryNavHost(
                 },
             )
         }
-        composable(Routes.TURN_LAB) {
+        if (BuildConfig.DEBUG) composable(Routes.TURN_LAB) {
             TurnLabScreen(onBack = { navController.popBackStack() })
         }
     }

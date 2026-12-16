@@ -27,8 +27,12 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import dev.localdiary.app.domain.DiaryDates
+import dev.localdiary.app.ui.theme.InkDimens
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -80,6 +88,7 @@ fun EditorRoute(
     onSaved: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenEntry: (String) -> Unit = {},
+    sessions: EditorSessions? = null,
 ) {
     val viewModel: EditorViewModel = viewModel(
         key = "editor-${draftId ?: entryId ?: "new"}-${initialDate ?: ""}",
@@ -89,6 +98,7 @@ fun EditorRoute(
             entryId = entryId,
             draftId = draftId,
             initialDate = initialDate,
+            sessions = sessions,
         ),
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -133,6 +143,9 @@ fun EditorRoute(
         onViewOriginal = viewModel::viewOriginalFromConflict,
         onBack = onBack,
         onRetry = viewModel::retryLoad,
+        onRetrySave = viewModel::retrySave,
+        onContinueExisting = viewModel::continueExisting,
+        onDiscardExisting = viewModel::discardExisting,
         modifier = modifier,
     )
 }
@@ -158,21 +171,20 @@ fun EditorScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
+    onRetrySave: () -> Unit,
+    onContinueExisting: () -> Unit,
+    onDiscardExisting: () -> Unit,
 ) {
     val colors = Ink.colors
     val focusManager = LocalFocusManager.current
     val isEditing = state.draftOf != null
-    val loadFailedWithoutData = state.error == EditorError.LOAD_FAILED &&
+    val loadFailedWithoutData = state.error in setOf(EditorError.LOAD_FAILED, EditorError.BUSY) &&
         !state.loading &&
         state.draftId == null
 
-    BackHandler {
-        if (state.loading || state.missing || loadFailedWithoutData) {
-            onBack()
-        } else {
-            onRequestExit()
-        }
-    }
+    val canEdit = !state.loading && !state.missing && !loadFailedWithoutData && !state.resumePrompt
+    val back = { if (canEdit) onRequestExit() else onBack() }
+    BackHandler(enabled = true) { if (!state.completing) back() }
 
     Column(
         modifier = modifier
@@ -185,8 +197,25 @@ fun EditorScreen(
             title = stringResource(
                 if (isEditing) R.string.editor_title_edit else R.string.editor_title_new,
             ),
-            onBack = onRequestExit,
+            onBack = back,
             backEnabled = !state.completing,
+            actions = {
+                if (canEdit) {
+                    TextButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onComplete()
+                        },
+                        enabled = !state.completing && state.savedEntryId == null,
+                    ) {
+                        Text(
+                            stringResource(if (state.completing) R.string.editor_completing else R.string.editor_complete),
+                            style = InkType.buttonPrimary,
+                            color = colors.primary,
+                        )
+                    }
+                }
+            },
         )
         when {
             state.loading -> {
@@ -221,7 +250,7 @@ fun EditorScreen(
             loadFailedWithoutData -> {
                 EditorCenteredMessage {
                     Text(
-                        text = stringResource(R.string.editor_error_loading),
+                        text = stringResource(state.error!!.messageRes()),
                         style = InkType.sectionHeading,
                         color = colors.ink,
                     )
@@ -231,6 +260,29 @@ fun EditorScreen(
                         onClick = onRetry,
                     )
                 }
+            }
+            state.resumePrompt -> {
+                AlertDialog(
+                    onDismissRequest = { if (!state.completing) onBack() },
+                    containerColor = colors.background,
+                    title = { Text(stringResource(R.string.resume_title), style = InkType.sectionHeading) },
+                    text = {
+                        Text(
+                            stringResource(state.error?.messageRes() ?: R.string.resume_caption),
+                            color = if (state.error == null) colors.muted else colors.accent,
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = onContinueExisting, enabled = !state.completing) {
+                            Text(stringResource(R.string.editor_exit_continue))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = onDiscardExisting, enabled = !state.completing) {
+                            Text(stringResource(R.string.discard_existing), color = colors.accent)
+                        }
+                    },
+                )
             }
             else -> {
                 EditorForm(
@@ -242,7 +294,7 @@ fun EditorScreen(
                     bodyInputTransformation = bodyInputTransformation,
                     onDateChange = onDateChange,
                     onTimeChange = onTimeChange,
-                    onComplete = onComplete,
+                    onRetrySave = onRetrySave,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -399,12 +451,18 @@ private fun EditorForm(
     bodyInputTransformation: InputTransformation,
     onDateChange: (String) -> Unit,
     onTimeChange: (String) -> Unit,
-    onComplete: () -> Unit,
+    onRetrySave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
     val focusManager = LocalFocusManager.current
-    val horizontalPadding = 23.dp
+    val horizontalPadding = InkDimens.pagePadding()
+    var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+    val scroll = rememberScrollState()
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val sheetHeight = with(LocalDensity.current) {
+        (windowHeight.toDp() - 278.dp).coerceAtLeast(220.dp)
+    }
     val inputEnabled = !state.completing && state.savedEntryId == null
     val titleStyle = MaterialTheme.typography.headlineMedium.copy(
         fontSize = 26.sp,
@@ -423,10 +481,33 @@ private fun EditorForm(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = horizontalPadding),
         ) {
-            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(enabled = inputEnabled) {
+                        focusManager.clearFocus()
+                        dialog = "date"
+                    }.heightIn(min = 48.dp).testTag("editor_date"),
+                ) {
+                    Icon(painterResource(R.drawable.ic_calendar), stringResource(R.string.editor_date_label),
+                        Modifier.size(17.dp), tint = colors.muted)
+                    Spacer(Modifier.width(7.dp))
+                    val date = requireNotNull(state.diaryDate)
+                    Text(
+                        stringResource(R.string.editor_date_display, date.year, date.monthValue, date.dayOfMonth),
+                        style = InkType.chip, color = colors.muted,
+                    )
+                }
+                TextButton(onClick = {
+                    focusManager.clearFocus()
+                    dialog = "time"
+                }, enabled = inputEnabled, modifier = Modifier.testTag("editor_time")) {
+                    Text(state.timeText, style = InkType.chip, color = colors.muted)
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -448,36 +529,29 @@ private fun EditorForm(
                     cursorBrush = SolidColor(colors.accent),
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+            if (titleState.text.length >= EntryRules.MAX_TITLE_LENGTH - 10 ||
+                state.error == EditorError.TITLE_TOO_LONG
             ) {
                 Text(
-                    text = stringResource(
-                        R.string.editor_count,
-                        state.titleLength,
-                        EntryRules.MAX_TITLE_LENGTH,
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        letterSpacing = 0.sp,
-                    ),
-                    color = if (state.titleLength >= EntryRules.MAX_TITLE_LENGTH) {
-                        colors.accent
-                    } else {
-                        colors.muted
-                    },
+                    stringResource(R.string.editor_count, titleState.text.length, EntryRules.MAX_TITLE_LENGTH),
+                    style = InkType.chip, color = colors.muted,
                 )
             }
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 4.dp),
-                color = colors.edge,
-            )
             Spacer(Modifier.height(14.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 220.dp),
+                    .heightIn(min = sheetHeight)
+                    .drawBehind {
+                        // Keep the ruling on the same baseline grid as the text, even at large font scales.
+                        val step = bodyStyle.lineHeight.toPx().coerceAtLeast(1f)
+                        val first = ((scroll.value - windowHeight).coerceAtLeast(0) / step).toInt() + 1
+                        val last = (minOf(size.height, scroll.value + windowHeight.toFloat()) / step).toInt()
+                        for (line in first..last) {
+                            val y = line * step - 0.5f
+                            drawLine(colors.edge, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                        }
+                    },
             ) {
                 if (bodyState.text.isEmpty()) {
                     Text(
@@ -491,126 +565,91 @@ private fun EditorForm(
                     enabled = inputEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 220.dp)
+                        .heightIn(min = sheetHeight)
                         .testTag("editor_body"),
                     textStyle = bodyStyle,
                     cursorBrush = SolidColor(colors.accent),
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Text(
-                    text = stringResource(
-                        R.string.editor_count,
-                        state.bodyLength,
-                        EntryRules.MAX_BODY_LENGTH,
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        letterSpacing = 0.sp,
-                    ),
-                    color = if (state.bodyLength >= EntryRules.MAX_BODY_LENGTH) {
-                        colors.accent
-                    } else {
-                        colors.muted
-                    },
-                )
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 4.dp),
-                color = colors.edge,
-            )
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = state.dateText,
-                    onValueChange = onDateChange,
-                    enabled = inputEnabled,
-                    modifier = Modifier.weight(1f).testTag("editor_date"),
-                    label = { Text(stringResource(R.string.editor_date_label)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(InkRadius.base),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    colors = editorFieldColors(),
-                )
-                OutlinedTextField(
-                    value = state.timeText,
-                    onValueChange = onTimeChange,
-                    enabled = inputEnabled,
-                    modifier = Modifier.weight(1f).testTag("editor_time"),
-                    label = { Text(stringResource(R.string.editor_time_label)) },
-                    placeholder = { Text(stringResource(R.string.editor_time_placeholder)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(InkRadius.base),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    colors = editorFieldColors(),
-                )
-            }
-            val status = editorStatusText(state, clockProvider.zone())
-            if (status != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (state.staleBase) colors.accent else colors.muted,
-                )
-            }
-            val error = state.error
-            if (error != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(error.messageRes()),
-                    style = InkType.emptyBody,
-                    color = colors.accent,
-                )
-            }
             Spacer(Modifier.height(24.dp))
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 12.dp),
+        HorizontalDivider(color = colors.edge)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 10.dp),
         ) {
-            Button(
-                onClick = {
-                    focusManager.clearFocus()
-                    onComplete()
-                },
-                enabled = !state.completing && state.savedEntryId == null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 49.dp),
-                shape = RoundedCornerShape(InkRadius.base),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                    disabledContainerColor = colors.primary.copy(alpha = 0.35f),
-                    disabledContentColor = colors.onPrimary,
-                ),
-                elevation = null,
-            ) {
-                if (state.completing || state.saving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = colors.onPrimary,
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(Modifier.width(10.dp))
+            state.error?.let { Text(stringResource(it.messageRes()), style = InkType.chip, color = colors.accent) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val status = editorStatusText(state, clockProvider.zone())
+                Text(
+                    text = status.orEmpty(),
+                    style = InkType.chip,
+                    color = if (state.staleBase) colors.accent else colors.muted,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.error == EditorError.SAVE_FAILED && state.pending) {
+                    TextButton(onClick = onRetrySave) {
+                        Text(stringResource(R.string.action_retry), color = colors.primary)
+                    }
                 }
                 Text(
-                    text = stringResource(
-                        if (state.completing) R.string.editor_completing else R.string.editor_complete,
-                    ),
-                    style = InkType.buttonPrimary,
+                    stringResource(R.string.editor_words, state.bodyLength),
+                    style = InkType.chip,
+                    color = colors.muted,
+                    modifier = Modifier.widthIn(max = 116.dp),
                 )
+            }
+            if (bodyState.text.length >= EntryRules.MAX_BODY_LENGTH - 100 ||
+                state.error == EditorError.BODY_TOO_LONG
+            ) {
+                Text(stringResource(R.string.editor_count, bodyState.text.length, EntryRules.MAX_BODY_LENGTH),
+                    style = InkType.chip, color = colors.muted)
             }
         }
     }
+    if (dialog != null) {
+        val isDate = dialog == "date"
+        MetadataDialog(
+            isDate = isDate,
+            initial = if (isDate) state.dateText else state.timeText,
+            onCancel = { dialog = null },
+            onConfirm = {
+                if (isDate) onDateChange(it) else onTimeChange(it)
+                dialog = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun MetadataDialog(isDate: Boolean, initial: String, onCancel: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by rememberSaveable(initial, isDate) { mutableStateOf(initial) }
+    val valid = if (isDate) DiaryDates.parseDate(value) != null else DiaryDates.parseMinute(value) != null
+    val label = stringResource(if (isDate) R.string.editor_date_label else R.string.editor_time_label)
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = Ink.colors.background,
+        title = { Text(label, style = InkType.sectionHeading) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { if (it.length <= 12) value = it },
+                singleLine = true,
+                isError = !valid,
+                label = { Text(if (isDate) "yyyy-MM-dd" else stringResource(R.string.editor_time_placeholder)) },
+                supportingText = {
+                    if (!valid) Text(stringResource(if (isDate) R.string.editor_error_date else R.string.editor_error_time))
+                },
+                colors = editorFieldColors(),
+                modifier = Modifier.testTag("metadata_input"),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(value) }, enabled = valid) { Text(stringResource(android.R.string.ok)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
+        },
+    )
 }
 
 @Composable
@@ -645,6 +684,8 @@ private fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
 
 @StringRes
 private fun EditorError.messageRes(): Int = when (this) {
+    EditorError.BUSY -> R.string.editor_busy
+    EditorError.COMPOSING -> R.string.editor_composing
     EditorError.EMPTY -> R.string.editor_error_empty
     EditorError.TITLE_TOO_LONG -> R.string.editor_error_title_too_long
     EditorError.TITLE_INVALID -> R.string.editor_error_title_invalid

@@ -6,6 +6,7 @@ import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.core.SystemClockProvider
 import dev.localdiary.app.core.WriteGate
 import dev.localdiary.app.data.db.DiaryDb
+import dev.localdiary.app.data.db.MIGRATION_1_2
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.data.repo.RoomDiaryRepository
 
@@ -16,6 +17,7 @@ import dev.localdiary.app.data.repo.RoomDiaryRepository
 class AppContainer(
     application: Application,
 ) {
+    val editorSessions = dev.localdiary.app.feature.editor.EditorSessions()
     val clockProvider: ClockProvider = SystemClockProvider()
     val writeGate: WriteGate = WriteGate()
 
@@ -23,7 +25,7 @@ class AppContainer(
         application,
         DiaryDb::class.java,
         DiaryDb.NAME,
-    ).build()
+    ).addMigrations(MIGRATION_1_2).build()
 
     val diaryRepository: DiaryRepository = RoomDiaryRepository(
         database = database,

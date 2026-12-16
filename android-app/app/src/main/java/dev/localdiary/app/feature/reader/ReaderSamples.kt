@@ -12,7 +12,7 @@ data class SampleChapter(
 data class ReaderSample(
     val id: String,
     val chapters: List<SampleChapter>,
-    @DrawableRes val imageRes: Int? = null,
+    @param:DrawableRes val imageRes: Int? = null,
     val imageOnly: Boolean = false,
 )
 
