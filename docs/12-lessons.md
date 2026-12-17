@@ -66,6 +66,7 @@
 | INC-010 | Room `INSERT … SELECT` 的返回值是 rowid，被当作复制行数，成书校验误判 | T13 | 已修复，已加回归 |
 | INC-011 | Compose 测试宿主缺少 `LocalAssetStore`，带图日记首页时间线异常 | T14 | 已修复，已加回归 |
 | INC-012 | API 36 全量 instrumentation 中途模拟器进程消失，空失败被误认为产品失败 | T15 | 已记录，已补定向复验 |
+| INC-013 | 书签断言把 PROGRESS 锚点与 BOOKMARK 整体比较导致超时；API 36 上连续阅读 `swipeUp()` 不滚动 | T16 | 已修复，已加回归 |
 
 ## 4. 事件详情
 
@@ -457,6 +458,35 @@ T15：API 26 全量 114/114 通过（`t15_connected_api26_final.log`）；API 36
 **当前状态**
 
 已记录；T15 代码验证以 API 26 全量与 API 36 定向为准，API 36 全量列为未验证。
+
+### INC-013 书签断言误用实体整体相等；连续阅读测试 `swipeUp()` 在 API 36 不滚动
+
+- 日期 / 状态：2026-12-17 / 已修复
+- 关联任务与提交：T16
+- 影响范围：仅测试代码；实现未出错。
+
+**现象**
+
+- `ReaderUiTest` 三个书签测试超时：断言用 `bookmarkAnchor() == pageTwo`，其中 `pageTwo` 是 `PROGRESS` 页的 `AnchorEntity`；书签以 `kind=BOOKMARK` 保存，`AnchorEntity` 整体比较因 `kind` 不同永不相等，界面实际已写入书签。
+- API 36 上 `readerContinuousModeScrollsAndBookmarksTheCurrentLine` 超时：`performTouchInput { swipeUp() }` 后滚动容器 `VerticalScrollAxisRange` 始终为 `value=0.0, maxValue=1642.0`；改成显式 `down(center); moveBy(Offset(0f, -120f), 300); up()` 后滚动并写入锚点。
+
+**根因**
+
+- 测试把锚点表的物理行（含 `kind`、`updatedMs`）当作书签值比较；PROGRESS 与 BOOKMARK 是两条不同行。
+- API 36 模拟器上 Compose 测试的默认 `swipeUp()` 与 `SelectionContainer`/软件渲染组合下未产生滚动距离（API 26 同样代码可滚动），是测试输入方式的环境差异；显式拖动事件可稳定触发。
+
+**防复发**
+
+- 比较书签时只比较 `ordinal/block/offset16` 或经 `BookProgress` 值对象比较，不比较 `AnchorEntity` 整体；断言类型与返回值类型对齐（`BookProgress?`）。
+- 连续阅读滚动测试用显式 `down/moveBy/up` 慢速拖拽，并在失败时先看滚动容器语义的 `value/maxValue` 再判断产品问题。
+
+**回归证据**
+
+T16：API 26 全量 120/120 通过（`t16_connected_api26.log`）；API 36 定向 16/16 通过（`t16_targeted_api36.log`）。见 `docs/11-verification.md` 的 T16 章节。
+
+**当前状态**
+
+已修复并验证。
 
 ## 5. 下次开始任务前的检查清单
 

@@ -26,4 +26,7 @@ interface AnchorDao {
         offset16: Int,
         now: Long,
     ): Int
+
+    @Query("DELETE FROM anchor WHERE book_id = :bookId AND kind = :kind")
+    suspend fun delete(bookId: String, kind: String): Int
 }

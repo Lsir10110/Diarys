@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 
 enum class ReaderPlace { COVER, CHAPTER, END }
 
+enum class BookmarkNotice { SAVED, REMOVED, FAILED }
+
 data class ReaderUiState(
     val loading: Boolean = true,
     val missing: Boolean = false,
@@ -38,6 +40,9 @@ data class ReaderUiState(
     val preferLastPage: Boolean = false,
     val savedProgress: BookProgress? = null,
     val progressFailed: Boolean = false,
+    /** The book's single BOOKMARK anchor; independent of PROGRESS. */
+    val bookmark: BookProgress? = null,
+    val bookmarkNotice: BookmarkNotice? = null,
     val navigationId: Int = 0,
 )
 
@@ -57,6 +62,7 @@ class ReaderViewModel(
 
     private var chapterJob: Job? = null
     private var prefetchJob: Job? = null
+    private var bookmarkJob: Job? = null
     private var generation = 0
     private val progressWrites = Channel<BookProgress>(Channel.CONFLATED)
     private val chapterCache = object : LinkedHashMap<Int, ReadingChapter>(8, 0.75f, true) {
@@ -102,6 +108,7 @@ class ReaderViewModel(
             }
             val chapters = detail.chapters
             val saved = detail.progress?.takeIf { progress -> chapters.any { it.ordinal == progress.ordinal } }
+            val bookmark = detail.bookmark?.takeIf { anchor -> chapters.any { it.ordinal == anchor.ordinal } }
             if (chapters.isEmpty()) {
                 _state.value = ReaderUiState(
                     loading = false,
@@ -109,6 +116,7 @@ class ReaderViewModel(
                     chapters = chapters,
                     place = ReaderPlace.END,
                     savedProgress = saved,
+                    bookmark = bookmark,
                 )
                 return@launch
             }
@@ -118,6 +126,7 @@ class ReaderViewModel(
                 chapters = chapters,
                 place = ReaderPlace.COVER,
                 savedProgress = saved,
+                bookmark = bookmark,
             )
             val requested = initialOrdinal
             val requestedValid = requested != null && chapters.any { it.ordinal == requested }
@@ -246,6 +255,49 @@ class ReaderViewModel(
 
     fun dismissProgressError() {
         _state.update { it.copy(progressFailed = false) }
+    }
+
+    /** Stores or replaces the book's bookmark at the current page's start anchor. */
+    fun saveBookmark(anchor: BookProgress) {
+        val s = _state.value
+        if (s.bookmark == anchor) return
+        bookmarkJob?.cancel()
+        bookmarkJob = viewModelScope.launch {
+            val result = try {
+                repository.saveBookmark(bookId, anchor)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProgressSaveResult.Failure(e)
+            }
+            if (result is ProgressSaveResult.Success) {
+                _state.update { it.copy(bookmark = anchor, bookmarkNotice = BookmarkNotice.SAVED) }
+            } else {
+                _state.update { it.copy(bookmarkNotice = BookmarkNotice.FAILED) }
+            }
+        }
+    }
+
+    fun clearBookmark() {
+        bookmarkJob?.cancel()
+        bookmarkJob = viewModelScope.launch {
+            val result = try {
+                repository.clearBookmark(bookId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProgressSaveResult.Failure(e)
+            }
+            if (result is ProgressSaveResult.Success) {
+                _state.update { it.copy(bookmark = null, bookmarkNotice = BookmarkNotice.REMOVED) }
+            } else {
+                _state.update { it.copy(bookmarkNotice = BookmarkNotice.FAILED) }
+            }
+        }
+    }
+
+    fun dismissBookmarkNotice() {
+        _state.update { it.copy(bookmarkNotice = null) }
     }
 
     private fun showChapter(

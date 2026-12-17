@@ -105,4 +105,10 @@ interface DiaryRepository {
     suspend fun readingChapter(bookId: String, ordinal: Int): ReadingChapter?
 
     suspend fun saveProgress(bookId: String, progress: BookProgress): ProgressSaveResult
+
+    /** Stores (or replaces) the book's single bookmark. Independent of PROGRESS. */
+    suspend fun saveBookmark(bookId: String, progress: BookProgress): ProgressSaveResult
+
+    /** Removes the book's bookmark if present. Independent of PROGRESS. */
+    suspend fun clearBookmark(bookId: String): ProgressSaveResult
 }

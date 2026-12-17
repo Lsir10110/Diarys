@@ -123,6 +123,23 @@ object ReaderPagination {
         return pages.indexOfFirst { it.textStartOffset != null }.takeIf { it >= 0 } ?: 0
     }
 
+    /**
+     * Whether the stored BOOKMARK anchor lies on the given page of the current
+     * chapter. A bookmark is independent of PROGRESS and is compared by the
+     * page that contains it, so reflow after a font or size change still finds
+     * the marked content.
+     */
+    fun bookmarkOnPage(
+        pages: List<ReaderPage>,
+        bodyLength: Int,
+        bookmark: BookProgress?,
+        chapterOrdinal: Int,
+        pageIndex: Int,
+    ): Boolean {
+        if (bookmark == null || bookmark.ordinal != chapterOrdinal || pages.isEmpty()) return false
+        return resolvePage(pages, bodyLength, bookmark) == pageIndex
+    }
+
     private fun appendSlice(slices: MutableList<ReaderLineSlice>, logical: Int, visual: Int) {
         val last = slices.lastOrNull()
         if (last != null && last.logicalLine == logical && last.startVisualLine + last.lineCount == visual) {

@@ -830,10 +830,12 @@ class RoomDiaryRepository(
             )
         }
         val anchor = db.anchorDao().get(bookId, KIND_PROGRESS)
+        val bookmark = db.anchorDao().get(bookId, KIND_BOOKMARK)
         BookDetail(
             summary = row.toSummary(),
             chapters = chapters,
             progress = anchor?.let { BookProgress(it.ordinal, it.block, it.offset16) },
+            bookmark = bookmark?.let { BookProgress(it.ordinal, it.block, it.offset16) },
         )
     }
 
@@ -851,7 +853,30 @@ class RoomDiaryRepository(
         )
     }
 
-    override suspend fun saveProgress(bookId: String, progress: BookProgress): ProgressSaveResult = try {
+    override suspend fun saveProgress(bookId: String, progress: BookProgress): ProgressSaveResult =
+        saveAnchor(bookId, progress, KIND_PROGRESS)
+
+    override suspend fun saveBookmark(bookId: String, progress: BookProgress): ProgressSaveResult =
+        saveAnchor(bookId, progress, KIND_BOOKMARK)
+
+    override suspend fun clearBookmark(bookId: String): ProgressSaveResult = try {
+        writeGate.withLock {
+            db.withTransaction {
+                db.anchorDao().delete(bookId, KIND_BOOKMARK)
+                ProgressSaveResult.Success
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ProgressSaveResult.Failure(e)
+    }
+
+    private suspend fun saveAnchor(
+        bookId: String,
+        progress: BookProgress,
+        kind: String,
+    ): ProgressSaveResult = try {
         writeGate.withLock {
             db.withTransaction {
                 val chapter = documents.chapterDocument(bookId, progress.ordinal)
@@ -862,7 +887,7 @@ class RoomDiaryRepository(
                 val now = clockProvider.now().toEpochMilli()
                 val updated = db.anchorDao().update(
                     bookId = bookId,
-                    kind = KIND_PROGRESS,
+                    kind = kind,
                     ordinal = normalized.ordinal,
                     block = normalized.block,
                     offset16 = normalized.offset16,
@@ -872,7 +897,7 @@ class RoomDiaryRepository(
                     db.anchorDao().insert(
                         AnchorEntity(
                             bookId = bookId,
-                            kind = KIND_PROGRESS,
+                            kind = kind,
                             ordinal = normalized.ordinal,
                             block = normalized.block,
                             offset16 = normalized.offset16,
@@ -1061,6 +1086,7 @@ class RoomDiaryRepository(
 
     private companion object {
         const val KIND_PROGRESS = "PROGRESS"
+        const val KIND_BOOKMARK = "BOOKMARK"
         const val KIND_ENTRY = "ENTRY"
         const val KIND_DRAFT = "DRAFT"
     }

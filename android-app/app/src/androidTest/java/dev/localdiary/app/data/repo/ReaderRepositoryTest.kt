@@ -190,4 +190,63 @@ class ReaderRepositoryTest {
         )
         assertNull(database.anchorDao().get(created.bookId, "PROGRESS"))
     }
+
+    @Test
+    fun bookmarkIsSingleAnchorIndependentOfProgressAndValidatedLikeProgress() = runBlocking {
+        insertEntry("e1", body = "a\uD83D\uDE00b")
+        database.assetDao().insert(testAsset())
+        database.documentImageDao().insert(testImage("e1", 0))
+        val created = repository.createBook(spec(BookEntryRef("e1", 1))).success()
+
+        assertEquals(
+            ProgressSaveResult.Success,
+            repository.saveProgress(created.bookId, BookProgress(0, 0, 1)),
+        )
+        assertEquals(
+            ProgressSaveResult.Success,
+            repository.saveBookmark(created.bookId, BookProgress(0, 1, 99)),
+        )
+        val bookmark = database.anchorDao().get(created.bookId, "BOOKMARK")!!
+        assertEquals(0, bookmark.ordinal)
+        assertEquals(1, bookmark.block)
+        assertEquals(0, bookmark.offset16)
+        val progress = database.anchorDao().get(created.bookId, "PROGRESS")!!
+        assertEquals(0, progress.ordinal)
+        assertEquals(0, progress.block)
+        assertEquals(1, progress.offset16)
+        val detail = repository.book(created.bookId)!!
+        assertEquals(BookProgress(0, 0, 1), detail.progress)
+        assertEquals(BookProgress(0, 1, 0), detail.bookmark)
+
+        // Replacing the bookmark normalizes the surrogate boundary and never touches progress.
+        assertEquals(
+            ProgressSaveResult.Success,
+            repository.saveBookmark(created.bookId, BookProgress(0, 0, 2)),
+        )
+        assertEquals(1, database.anchorDao().get(created.bookId, "BOOKMARK")!!.offset16)
+        assertEquals(0, database.anchorDao().get(created.bookId, "BOOKMARK")!!.block)
+        assertEquals(1, database.anchorDao().get(created.bookId, "PROGRESS")!!.offset16)
+
+        assertEquals(
+            ProgressSaveResult.Invalid,
+            repository.saveBookmark(created.bookId, BookProgress(0, 2, 0)),
+        )
+        assertEquals(
+            ProgressSaveResult.NotFound,
+            repository.saveBookmark(created.bookId, BookProgress(9, 0, 0)),
+        )
+        assertEquals(
+            ProgressSaveResult.NotFound,
+            repository.saveBookmark("missing-book", BookProgress(0, 0, 0)),
+        )
+
+        assertEquals(
+            ProgressSaveResult.Success,
+            repository.clearBookmark(created.bookId),
+        )
+        assertNull(database.anchorDao().get(created.bookId, "BOOKMARK"))
+        assertEquals(BookProgress(0, 0, 1), repository.book(created.bookId)!!.progress)
+        assertNull(repository.book(created.bookId)!!.bookmark)
+        assertEquals(ProgressSaveResult.Success, repository.clearBookmark(created.bookId))
+    }
 }

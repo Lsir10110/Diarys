@@ -100,6 +100,12 @@ T05.1 是 T04 与 T05 的回归修复，不改变 T06–T18 的编号。进度�
 - 2026-12-17 完成正式翻页：`ReaderScreen` 接入 T03 的 `TurnRules`/`TurnGestureTracker`/`TurnPlaybackState`，拖动、回弹、取消、边界阻尼、反向速度与连点锁定按 [05 阅读器](05-reader.md) 手势表；新增 `ReaderTurnModel`（虚拟槽位 0=上一章末页/封面、1..N=本章页、N+1=下一章首页/末页）与 `ReaderPageDraw`（`FOLD` 折线镜像、折痕 12–28 dp 窄带阴影与高光、背面纸色透字、`FLAT` 裁剪平移、纸纹与页面堆叠边）；标题、正文、图片页、封面与末页都可作为翻转目标视觉。`ReaderViewModel` 增加最近三章内容缓存与前后章预取，`ReaderChapterLayout` 增加最近三章布局缓存；图片只在已确认页、相邻候选页与首尾槽位需要时加载，拖动期间不解码、不查库、不重排。系统动画缩放为 0 时直接切页；连续 3 帧超过 20 ms 降级为 `FLAT`；`ON_STOP` 取消手势与动画且不写进度；翻页落定才写 `PROGRESS`，跨章落定走原有章节加载与进度规则，封面与末页不写。首屏标题溢出时，未建立拖动锁前点在标题区域仍先展开完整标题。新增 `TurnFrameBudget` 与 `ReaderTurnModelTest`，`ReaderUiTest` 增补拖动回弹、取消/纵向/多指、第一章右拖回封面与跨章拖动 4 项。
 - 交接 T16：连续滚动降级（可用高度不足一行）、屏幕阅读器连续阅读模式与 `BOOKMARK` 写入（同页取消、异页替换）尚未实现；`FOLD`/`FLAT` 的手感、折痕视觉、60 Hz 性能门槛（P95 ≤20 ms、>50 ms <1%）与 A16/A17 真机验收未做；API 36 全量 114 项未取得完整通过结果（全量运行两次均在约 93–95 项时模拟器进程退出，定向 14 项通过），详细记录见 [11 验证记录](11-verification.md) 的 T15 章节。
 
+### T16 实施与交接
+
+- 2026-12-17 完成书签、连续阅读与恢复真实书籍端到端验证：`AnchorDao` 增加按书与类型删除，`DiaryRepository`/`RoomDiaryRepository` 增加 `saveBookmark`/`clearBookmark` 并在 `BookDetail` 读取 `BOOKMARK`；每本书只保留一个 `BOOKMARK` 锚点，与 `PROGRESS` 独立，按内容坐标落到正文页或图片页。阅读器工具栏新增书签按钮：当前页与书签同页时取消，异页时弹出替换确认；写入失败只在界面提示、不改状态；字号变化与重新打开书后按锚点判定书签所在页。
+- 新增 `ReaderContinuousRules` 与 `ReaderContinuousChapter`：可用高度不足一行或 TalkBack 开启时进入连续阅读，使用 `SelectionContainer` 支持选择复制，滚动停稳后按行首写 `PROGRESS`，按锚点恢复滚动位置；屏幕阅读器连续模式底部按钮改为上一章/下一章；连续模式下图片整章加载，正文用 `sp` 参与系统字号缩放；工具栏与底部操作按钮补足 48 dp 触控目标；首屏标题溢出在连续模式也可点开全文。新增 `ReaderContinuousRulesTest` 4 项、`ReaderRepositoryTest` 书签 1 项、`ReaderUiTest` 书签/连续阅读 4 项与 `ReaderRestoreUiTest` 1 项；恢复测试从 `valid-v1.zip` 恢复真实书籍并在正式书架打开，核对目录、`PROGRESS` 与 `BOOKMARK`。
+- 交接 T17：T16 只在 API 26/36 模拟器与合成数据验证，未做真机 TalkBack 朗读/大字体/旋转、真实中文输入法；书签在章节被删除或重建后的越界行为（当前按无书签处理）需复核；API 36 全量 120 项未取得完整通过结果（模拟器进程中途退出，定向 16 项通过），详见 [11 验证记录](11-verification.md) 的 T16 章节。
+
 ## 3. 第一个工作日
 
 **上午交付一个能运行的空工程。** 按 [02](02-architecture.md) 初始化，合并依赖目录和备份规则。配置 debug 应用 ID 后缀。建 DiaryApp、AppContainer、MainActivity、DiaryNavHost。首页仅显示空库引导，所有操作留在本地。确认项目可在 API 26、36 启动，不需要登录或用户授权。

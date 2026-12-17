@@ -34,6 +34,7 @@ data class BookDetail(
     val summary: BookSummary,
     val chapters: List<BookChapterSummary>,
     val progress: BookProgress? = null,
+    val bookmark: BookProgress? = null,
 )
 
 /** Active formal entry available to the book picker. */

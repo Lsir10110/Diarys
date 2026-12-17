@@ -714,3 +714,50 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 - 规模未测：长文多图、365 篇成书、数百本书与连续快速跨章拖动下的内存、最近三章内容/布局缓存与图片缓存峰值未测；相邻页变化时 `AssetStore.load` 的同步解码耗时未测。
 - `ON_STOP` 取消、系统动画缩放为 0、布局尺寸变化和配置变更后的翻页中状态只有代码路径与状态推演，无界面自动化断言；进程重建/旋转后的播放恢复未测。
 - T16 范围（连续滚动降级、屏幕阅读器连续阅读模式、`BOOKMARK` 写入、备份恢复真实书籍端到端复验）与 T14 遗留的 DataStore 持久化、进度写入失败故障注入等仍未完成。
+
+## T16 书签、连续阅读与恢复真实书籍端到端
+
+2026-12-17，基于 T15 的 `2f37a92`。使用 API 26（`diary_api26`，Android 8.0，emulator-5554）与 API 36（`diary_api36`，Android 16，emulator-5554）x86_64 模拟器及合成数据；未新增依赖与权限，Room 仍为 v2，未改 DDL。T16 修改 `AnchorDao.kt`（删除指定类型锚点）、`BookModels.kt`（`BookDetail.bookmark`）、`DiaryRepository.kt`/`RoomDiaryRepository.kt`（`saveBookmark`/`clearBookmark` 与 `BOOKMARK` 读取）、`ReaderViewModel.kt`（书签状态、提示与提交任务）、`ReaderScreen.kt`（书签按钮与替换确认、连续阅读、48 dp 触控目标、滚动进度与锚点恢复）、`ReaderPagination.kt`（`bookmarkOnPage`）与 `strings.xml`，新增 `ReaderContinuousRules.kt`；测试新增 `ReaderContinuousRulesTest`（JVM 4 项）、`ReaderRepositoryTest` 书签 1 项、`ReaderUiTest` 书签/连续阅读 4 项与 `ReaderRestoreUiTest` 1 项。
+
+### 实现范围
+
+- 书签：`BOOKMARK` 与 `PROGRESS` 共用锚点表和校验规则（章存在、`block=0` 正文偏移夹取并落在 UTF-16 边界、`block>0` 对应图片且 `offset16=0`，不合法返回 `Invalid`）。`ReaderViewModel` 读取书签时只采纳章存在且块合法的锚点；保存/清除串行执行，失败不改界面状态并用 Snackbar 提示；同页点击取消，异页先弹替换确认；页码模式下按 `ReaderPagination.bookmarkOnPage` 判定所在页，连续模式按当前行首锚点相等判定。
+- 连续阅读：`ReaderContinuousRules.usesContinuous` 在可用高度小于一行或 TalkBack/无障碍触摸探索开启时启用；`ReaderContinuousChapter` 用 `SelectionContainer` 包裹可滚动的日期、标题、正文与图片块，系统字号 `sp` 参与排版，支持选择复制；滚动停稳后按行首内容坐标写 `PROGRESS`，进入章节时按 `scrollYForAnchor` 恢复位置；连续模式底部按钮为上一章/下一章，标题溢出可点开全文；连续模式下图片按整章加载，图片缺失/加载中沿用原占位与语义。
+- 触控与语义：阅读器工具栏五个按钮与底部翻页/切章按钮最小高度 48 dp（`ReaderUiTest` 用 `assertTouchHeightAtLeast`/`assertTouchWidthAtLeast` 断言）；手机宽度下阅读器在高度不足一行的测试盒（360×195 dp）中进入连续模式并验证滚动写回与书签。
+- 恢复真实书籍：`ReaderRestoreUiTest` 把测试资源中的 `valid-v1.zip` 通过 `BackupManager` 恢复到内存库与临时 `AssetStore`，再在正式 `DiaryNavHost` 中从书架打开恢复出的书，核对目录标题、起始 `PROGRESS(0,0,5)`、封面继续阅读、翻页到图片页后的 `PROGRESS(0,1,0)` 与 `BOOKMARK(0,1,0)`、同页取消书签不改进度；恢复出的书在书架列表可见。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest
+# T16 定向（API 36；模拟器启动加 -wipe-data 后可稳定通过）
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.feature.reader.ReaderUiTest,dev.localdiary.app.feature.reader.ReaderRestoreUiTest,dev.localdiary.app.data.repo.ReaderRepositoryTest"
+~~~
+
+- JVM 81/81 通过（T15 的 77 项 + `ReaderContinuousRulesTest` 4 项：连续模式判定、标题/行/图片块高度与锚点、按锚点换算滚动偏移、书签所在页判定）。
+- 全量 instrumentation 120 项（T15 的 114 项 + `ReaderUiTest` 4 项 + `ReaderRepositoryTest` 1 项 + `ReaderRestoreUiTest` 1 项）：API 26 120/120 通过（清理前 `t16_connected_api26.log`，结果 XML 归档 `t16_results_api26.xml`；收尾清理后重跑 `t16_connected_api26_final.log`，XML 归档 `t16_results_api26_final.xml`，`tests=120 failures=0 errors=0 skipped=0`，`BUILD SUCCESSFUL`）。
+- API 36 全量未取得完整通过结果：`t16_connected_api36.log` 运行到 91/120 时模拟器进程崩溃退出（Windows 应用事件记录 `qemu-system-x86_64-headless.exe` 访问冲突 `0xc0000005`），UTP 报 `Expected 120 tests, received 91`，`ReviewFlowTest.leapDayPrefillMetadataFavoriteAndReturnToSelectedDay` 被记为无信息的 `<failure></failure>`；此前一次全量也只完成 94/120（同样设备丢失，`TrashFlowTest.personalPageClearsOnlyTrashAndDraftBlocksMove` 空失败）；多次 API 36 定向运行在 2–3 项时同样因模拟器崩溃中断，使用 `-wipe-data` 重启后定向 16 项（`ReaderUiTest` 10、`ReaderRepositoryTest` 5、`ReaderRestoreUiTest` 1）全部通过（`t16_targeted_api36.log`，XML 归档 `t16_results_api36_targeted.xml`）。API 36 全量 120 项列为未验证项（沿用 [12](12-lessons.md) INC-012 的处理方式）。
+- 收尾与清理：T16 期间把 `ReaderScreen` 中直接读取 `continuousScroll.value` 的当前锚点改为 `remember { derivedStateOf { ... } }`，消除新增的 `FrequentlyChangingValue` Lint 警告；清理后离线 `testDebugUnitTest lintDebug assembleDebug assembleRelease` 通过（`t16_build_lint_final.log`），Lint 0 错误、7 条警告（6 条依赖版本提示 + 既有 `mipmap-anydpi-v26` 的 `ObsoleteSdkInt`）、1 条提示；`connectedDebugAndroidTest` 需联网解析 UTP 插件（不带 `--offline`）。
+- 模拟器：API 26 与 API 36 均以 `-no-snapshot-load -no-boot-anim -no-audio -no-window -gpu swiftshader_indirect` 启动；测试结束后用 `adb emu kill` 关闭；自检 `docs/tools/check.py` PASS 5/5。
+
+| 场景 | 结果 |
+|---|---|
+| 连续模式与书签规则 | `ReaderContinuousRulesTest` 4 项：可用高度不足一行或屏幕阅读器开启时进入连续模式；标题/正文行/图片块高度与锚点换算；按锚点恢复滚动偏移；`bookmarkOnPage` 在正文页、图片页及跨章时不误判。 |
+| 书签语义与持久化 | `ReaderRepositoryTest.bookmarkIsSingleAnchorIndependentOfProgressAndValidatedLikeProgress`：保存 `(0,1,99)` 归一化为 `(0,1,0)`，详情可读；替换为 `(0,0,1)`；无效 `block` 返回 `Invalid`；不存在的章/书返回 `NotFound`；清除书签不影响 `PROGRESS`，重复清除仍成功；其他既有 4 项通过。 |
+| 同页取消、异页替换与进度独立 | `ReaderUiTest.readerBookmarkTogglesOnSamePageReplacesOnAnotherAndKeepsProgressIndependent`：第 2 页添加书签后 `BOOKMARK` 等于该页进度、按钮变「取消书签」；第 3 页变「替换书签」，点按弹替换确认，取消不变，确认后替换且 `PROGRESS` 不变；翻到第 4 页后书签不变；回第 3 页按钮恢复「取消书签」；取消书签后 `BOOKMARK` 为空且 `PROGRESS` 不变；同时断言工具栏与底部按钮触控尺寸 ≥48 dp。 |
+| 字号变化与重开 | `ReaderUiTest.readerBookmarkSurvivesFontChangeAndReopeningBook`：更换字号后 `BOOKMARK`/`PROGRESS` 锚点不变、书签页判定与按钮文案保持；返回详情再点「继续阅读」后进度一致、书签仍在。 |
+| 图片页书签 | `ReaderUiTest.readerBookmarkOnImagePageSurvivesReopenAndFontChange`：图片页（第 2/2 页）书签为 `(0,1,0)`，同页取消与再次添加；重开书与切换大字号后仍落在图片页且书签不变。 |
+| 连续阅读滚动与书签 | `ReaderUiTest.readerContinuousModeScrollsAndBookmarksTheCurrentLine`：360×195 dp 容器进入连续模式，连续拖拽后 `onPageSettled` 收到 `offset16 > 0` 的锚点，点书签保存同一锚点。 |
+| 恢复真实书籍端到端 | `ReaderRestoreUiTest.restoredBookOpensInShelfWithItsChapterSnapshotAndAnchors`：从 `valid-v1.zip` 恢复到内存库后，在正式书架看到「十二月」，详情有「江边散步」，阅读器从封面继续并落在 `PROGRESS(0,0,5)`；目录存在，翻页到图片页写入 `PROGRESS(0,1,0)` 且书签 `(0,1,0)` 恢复；取消书签不改进度。 |
+| 构建与静态检查 | 离线 JVM/lint/Debug/Release 通过；Lint 0 错误 7 警告 1 提示。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t16_targeted_api26.log`、`t16_restore_api26.log`、`t16_connected_api26.log`、`t16_connected_api26_final.log`、`t16_targeted_api36.log`、`t16_connected_api36.log`、`t16_build_lint.log`、`t16_build_lint_final.log`，结果 XML 归档 `t16_results_api26.xml`、`t16_results_api26_final.xml`、`t16_results_api36_targeted.xml`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+- 只在 API 26/36 模拟器与合成数据验证，未跑真机；TalkBack 真实朗读、系统大字体、横屏/旋转、真实中文输入法与无障碍焦点顺序未手测；屏幕阅读器连续模式由开关进入的路径只有 JVM 判定覆盖，界面测试只覆盖高度不足一行的连续模式。
+- 连续模式下标题溢出点击展开、图片缺失/加载占位、长文多图滚动性能与内存、字号 2.0 下的排版未做界面测试；`SelectionContainer` 选择复制未做系统级操作测试。
+- 书签写入/清除在数据库繁忙、并发保存与进程重建下的行为未做故障注入；书签所在章节被删除或重建后的越界处理只有代码路径与 `ReaderRepositoryTest` 的非法锚点校验，未做界面断言。
+- A18/A23/A24 的真机验收、A17 性能与 T13–T15 遗留的真机项仍未完成；完成阅读器相关任务后如需真机验证请提醒用户。
+- 只完成了 T16 范围内的书签与连续阅读；T14/T15 遗留的 DataStore 持久化、进度写入失败故障注入等仍未覆盖。

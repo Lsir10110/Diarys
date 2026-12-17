@@ -3,7 +3,10 @@ package dev.localdiary.app.feature.reader
 import android.content.Context
 import android.provider.Settings
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -55,6 +60,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -72,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,6 +144,9 @@ fun ReaderRoute(
             scope.launch { preferences.setFontScale(ReaderFontScale.next(fontScale)) }
         },
         onDismissProgressError = vm::dismissProgressError,
+        onSaveBookmark = vm::saveBookmark,
+        onClearBookmark = vm::clearBookmark,
+        onDismissBookmarkNotice = vm::dismissBookmarkNotice,
         modifier = modifier,
     )
 }
@@ -159,6 +169,9 @@ internal fun ReaderScreen(
     onOpenCover: () -> Unit,
     onCycleFontScale: () -> Unit,
     onDismissProgressError: () -> Unit,
+    onSaveBookmark: (BookProgress) -> Unit,
+    onClearBookmark: () -> Unit,
+    onDismissBookmarkNotice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
@@ -171,13 +184,32 @@ internal fun ReaderScreen(
     var expandedTitle by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val accessibilityManager = remember(context) {
+        context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
+    var screenReaderEnabled by remember(accessibilityManager) {
+        mutableStateOf(accessibilityManager?.isTouchExplorationEnabled == true)
+    }
+    var pendingBookmarkReplace by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.progressFailed, progressFailedMessage) {
         if (state.progressFailed) {
             snackbarHostState.showSnackbar(progressFailedMessage)
             onDismissProgressError()
+        }
+    }
+    val bookmarkMessage = when (state.bookmarkNotice) {
+        BookmarkNotice.SAVED -> stringResource(R.string.reader_bookmark_saved)
+        BookmarkNotice.REMOVED -> stringResource(R.string.reader_bookmark_removed)
+        BookmarkNotice.FAILED -> stringResource(R.string.reader_bookmark_failed)
+        null -> null
+    }
+    LaunchedEffect(state.bookmarkNotice, bookmarkMessage) {
+        if (state.bookmarkNotice != null && bookmarkMessage != null) {
+            snackbarHostState.showSnackbar(bookmarkMessage)
+            onDismissBookmarkNotice()
         }
     }
 
@@ -264,6 +296,23 @@ internal fun ReaderScreen(
         val chapterReady = state.place == ReaderPlace.CHAPTER &&
             chapter != null && layout != null && pageCount > 0 &&
             !state.chapterLoading && !state.chapterError
+        val imageBlockHeightPx = ReaderContinuousRules.imageBlockHeightPx(contentWidthPx)
+        val continuousMetrics = if (chapter != null && layout != null) {
+            ReaderContinuousRules.buildMetrics(
+                layout = layout,
+                chapter = chapter,
+                imageBlockHeightPx = imageBlockHeightPx,
+                topPaddingPx = verticalMarginPx.roundToInt(),
+            )
+        } else {
+            null
+        }
+        val continuousMode = ReaderContinuousRules.usesContinuous(
+            contentHeightPx = contentHeightPx,
+            lineHeightPx = emptyLineHeightPx,
+            screenReaderEnabled = screenReaderEnabled,
+        )
+        val continuousScroll = remember(chapter?.id, state.navigationId) { ScrollState(0) }
         val chapterNumber = state.chapters.indexOfFirst { it.ordinal == chapterOrdinal } + 1
 
         val startChapterPage = remember(chapter?.id, layout, state.navigationId) {
@@ -291,6 +340,28 @@ internal fun ReaderScreen(
 
         val confirmedVirtual by remember(playback) { derivedStateOf { playback.state.page } }
         val confirmedPageIndex = (confirmedVirtual - 1).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        val currentContinuousAnchor by remember(continuousMode, chapterReady, continuousMetrics) {
+            derivedStateOf {
+                if (continuousMode && chapterReady && continuousMetrics != null) {
+                    ReaderContinuousRules.anchorAt(continuousMetrics, continuousScroll.value)
+                } else {
+                    null
+                }
+            }
+        }
+        val currentAnchor = currentContinuousAnchor ?: pages.getOrNull(confirmedPageIndex)?.anchor
+        val bookmarkOnCurrentPage = when {
+            state.bookmark == null || chapter == null || layout == null -> false
+            continuousMode && chapterReady && currentContinuousAnchor != null ->
+                state.bookmark.ordinal == chapter.ordinal && state.bookmark == currentContinuousAnchor
+            else -> ReaderPagination.bookmarkOnPage(
+                pages = pages,
+                bodyLength = chapter.body.length,
+                bookmark = state.bookmark,
+                chapterOrdinal = chapter.ordinal,
+                pageIndex = confirmedPageIndex,
+            )
+        }
 
         val clothColor = state.book?.let { bookCoverColor(it.cover) } ?: colors.book
         val untitled = stringResource(R.string.book_untitled)
@@ -382,6 +453,7 @@ internal fun ReaderScreen(
         val requiredImages: Map<ReaderImageKey, String> = remember(
             chapterReady,
             confirmedVirtual,
+            continuousMode,
             chapter,
             layout,
             previousLayout,
@@ -400,7 +472,11 @@ internal fun ReaderScreen(
                 val hash = visual.chapter.images.getOrNull(index) ?: return
                 map[ReaderImageKey(visual.chapter.id, index)] = hash
             }
-            if (chapterReady) {
+            if (continuousMode && chapter != null && layout != null) {
+                chapter.images.forEachIndexed { index, hash ->
+                    map[ReaderImageKey(chapter.id, index)] = hash
+                }
+            } else if (chapterReady) {
                 collect(visualAt(confirmedVirtual))
                 collect(visualAt(confirmedVirtual - 1))
                 collect(visualAt(confirmedVirtual + 1))
@@ -514,6 +590,14 @@ internal fun ReaderScreen(
                 }
                 ReaderPlace.CHAPTER -> {
                     if (!chapterReady) return
+                    if (continuousMode) {
+                        if (direction == TurnDirection.NEXT) {
+                            onNextChapter(chapter.ordinal)
+                        } else {
+                            onPrevChapter(chapter.ordinal)
+                        }
+                        return
+                    }
                     val current = playback.state
                     if (current.settling || current.direction != null) return
                     playback.tapTurn(direction, reducedMotion, 1f, scope)
@@ -521,10 +605,23 @@ internal fun ReaderScreen(
             }
         }
 
+        fun onBookmarkClick() {
+            if (!chapterReady) return
+            val anchor = currentAnchor ?: return
+            when {
+                state.bookmark == null -> onSaveBookmark(anchor)
+                bookmarkOnCurrentPage -> onClearBookmark()
+                else -> pendingBookmarkReplace = true
+            }
+        }
+
         DisposableEffect(lifecycleOwner, playback, gestureTracker) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_START -> reducedMotion = readAnimatorScale(context) == 0f
+                    Lifecycle.Event.ON_START -> {
+                        reducedMotion = readAnimatorScale(context) == 0f
+                        screenReaderEnabled = accessibilityManager?.isTouchExplorationEnabled == true
+                    }
                     Lifecycle.Event.ON_STOP -> {
                         gestureTracker.cancel { playback.cancelGesture() }
                         playback.cancelAnimation()
@@ -542,8 +639,8 @@ internal fun ReaderScreen(
 
         // A commit is detected only when an animation settles; the initial
         // page or a bounce back to the same page never writes PROGRESS.
-        LaunchedEffect(playback, chapter?.id, layout, chapterReady) {
-            if (!chapterReady) return@LaunchedEffect
+        LaunchedEffect(playback, chapter?.id, layout, chapterReady, continuousMode) {
+            if (!chapterReady || continuousMode) return@LaunchedEffect
             var lastConfirmed = playback.state.page
             snapshotFlow { playback.state }.collect { turn ->
                 if (turn.direction != null || turn.settling) return@collect
@@ -558,14 +655,44 @@ internal fun ReaderScreen(
         }
 
         LaunchedEffect(state.place, chapter?.id, layout, chapterReady, state.preferLastPage) {
-            if (state.place == ReaderPlace.CHAPTER && state.preferLastPage && chapterReady) {
+            if (!continuousMode && state.place == ReaderPlace.CHAPTER && state.preferLastPage && chapterReady) {
                 onLastPageSettled(layout.pages.last().anchor)
             }
         }
 
+        LaunchedEffect(chapter?.id, layout, state.navigationId, continuousMode) {
+            if (!continuousMode || !chapterReady || continuousMetrics == null) {
+                return@LaunchedEffect
+            }
+            val toLast = state.preferLastPage
+            val desired = if (toLast) {
+                Int.MAX_VALUE
+            } else {
+                ReaderContinuousRules.scrollYForAnchor(continuousMetrics, state.anchor)
+            }
+            var waited = 0
+            while (waited < 8 && if (toLast) continuousScroll.maxValue <= 0 else continuousScroll.maxValue < desired) {
+                withFrameNanos { }
+                waited++
+            }
+            val target = if (toLast) continuousScroll.maxValue else desired.coerceAtMost(continuousScroll.maxValue)
+            continuousScroll.scrollTo(target)
+            var lastWritten = ReaderContinuousRules.anchorAt(continuousMetrics, continuousScroll.value)
+            if (toLast) onPageSettled(lastWritten)
+            snapshotFlow { continuousScroll.value to continuousScroll.isScrollInProgress }
+                .collect { (value, scrolling) ->
+                    if (scrolling) return@collect
+                    val anchor = ReaderContinuousRules.anchorAt(continuousMetrics, value)
+                    if (anchor != lastWritten) {
+                        lastWritten = anchor
+                        onPageSettled(anchor)
+                    }
+                }
+        }
+
         Canvas(Modifier.fillMaxSize()) {
             val turn = playback.state
-            if (chapterReady) {
+            if (chapterReady && !continuousMode) {
                 val viewDirection = turn.direction
                 val targetVisual = viewDirection?.let { direction ->
                     val targetIndex = (turn.page + direction.step).coerceIn(0, pageCount + 1)
@@ -585,7 +712,35 @@ internal fun ReaderScreen(
             }
         }
 
-        if (chapterReady) {
+        if (chapterReady && continuousMode && continuousMetrics != null) {
+            ReaderContinuousChapter(
+                chapter = chapter,
+                layout = layout,
+                scrollState = continuousScroll,
+                metrics = continuousMetrics,
+                titleStyle = titleStyle,
+                dateStyle = dateStyle,
+                bodyStyle = bodyStyle,
+                dateTitleGapPx = dateTitleGapPx,
+                titleBodyGapPx = titleBodyGapPx,
+                horizontalMarginDp = horizontalMarginDp,
+                verticalMarginDp = 24.dp,
+                imageBlockHeightPx = imageBlockHeightPx,
+                images = images,
+                pageLeftPx = pageLeftPx,
+                pageTopPx = pageTopPx,
+                pageWidthPx = pageWidthPx,
+                pageHeightPx = pageHeightPx,
+                density = density,
+                onTitleClick = if (layout.titleOverflow) {
+                    { expandedTitle = layout.titleText }
+                } else {
+                    null
+                },
+            )
+        }
+
+        if (chapterReady && !continuousMode) {
             Box(
                 Modifier.fillMaxSize()
                     .semantics { contentDescription = imageDescription ?: pageSemantics }
@@ -657,7 +812,7 @@ internal fun ReaderScreen(
                         }
                     },
             )
-        } else {
+        } else if (!chapterReady) {
             Box(
                 Modifier.fillMaxSize().pointerInput(
                     state.place,
@@ -737,11 +892,19 @@ internal fun ReaderScreen(
         }
 
         if (toolbarVisible) {
+            val bookmarkLabel = when {
+                state.bookmark == null -> stringResource(R.string.reader_bookmark)
+                bookmarkOnCurrentPage -> stringResource(R.string.reader_bookmark_remove)
+                else -> stringResource(R.string.reader_bookmark_replace)
+            }
             ReaderToolbar(
                 title = state.book?.title.orEmpty(),
                 fontScale = fontScale,
+                bookmarkLabel = bookmarkLabel,
+                bookmarkEnabled = chapterReady && currentAnchor != null,
                 onBack = onBack,
                 onOpenToc = { showToc = true },
+                onBookmark = { onBookmarkClick() },
                 onCycleFontScale = onCycleFontScale,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -749,13 +912,21 @@ internal fun ReaderScreen(
 
         val progressText = when {
             state.place == ReaderPlace.CHAPTER && chapter != null && layout != null ->
-                stringResource(
-                    R.string.reader_progress,
-                    chapterNumber.coerceAtLeast(1),
-                    state.chapters.size,
-                    confirmedPageIndex + 1,
-                    pageCount,
-                )
+                if (continuousMode) {
+                    stringResource(
+                        R.string.reader_progress_continuous,
+                        chapterNumber.coerceAtLeast(1),
+                        state.chapters.size,
+                    )
+                } else {
+                    stringResource(
+                        R.string.reader_progress,
+                        chapterNumber.coerceAtLeast(1),
+                        state.chapters.size,
+                        confirmedPageIndex + 1,
+                        pageCount,
+                    )
+                }
             state.place == ReaderPlace.COVER -> stringResource(R.string.reader_cover_label)
             state.place == ReaderPlace.END -> stringResource(R.string.reader_end)
             else -> ""
@@ -767,6 +938,12 @@ internal fun ReaderScreen(
 
         ReaderBottomBar(
             progressText = progressText,
+            prevLabel = stringResource(
+                if (continuousMode && state.place == ReaderPlace.CHAPTER) R.string.reader_prev_chapter else R.string.reader_prev_page,
+            ),
+            nextLabel = stringResource(
+                if (continuousMode && state.place == ReaderPlace.CHAPTER) R.string.reader_next_chapter else R.string.reader_next_page,
+            ),
             canPrev = canPrev,
             canNext = canNext,
             onPrev = { requestTurn(TurnDirection.PREVIOUS) },
@@ -810,6 +987,43 @@ internal fun ReaderScreen(
                 confirmButton = {
                     TextButton(onClick = { expandedTitle = null }) {
                         Text(stringResource(R.string.reader_title_dialog_close), color = colors.primary)
+                    }
+                },
+            )
+        }
+
+        if (pendingBookmarkReplace) {
+            AlertDialog(
+                onDismissRequest = { pendingBookmarkReplace = false },
+                modifier = Modifier.testTag("reader_bookmark_replace_dialog"),
+                containerColor = colors.background,
+                title = {
+                    Text(stringResource(R.string.reader_bookmark_replace_title), style = InkType.sectionHeading)
+                },
+                text = {
+                    Text(
+                        stringResource(R.string.reader_bookmark_replace_message),
+                        style = InkType.emptyBody,
+                        color = colors.ink,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingBookmarkReplace = false
+                            currentAnchor?.let(onSaveBookmark)
+                        },
+                        modifier = Modifier.testTag("reader_bookmark_replace_confirm"),
+                    ) {
+                        Text(stringResource(R.string.reader_bookmark_replace_confirm), color = colors.primary)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingBookmarkReplace = false },
+                        modifier = Modifier.testTag("reader_bookmark_replace_cancel"),
+                    ) {
+                        Text(stringResource(R.string.reader_bookmark_replace_cancel), color = colors.primary)
                     }
                 },
             )
@@ -966,11 +1180,113 @@ private fun ReaderMessage(
 }
 
 @Composable
+private fun ReaderContinuousChapter(
+    chapter: ReadingChapter,
+    layout: ReaderChapterLayout,
+    scrollState: ScrollState,
+    metrics: ReaderContinuousMetrics,
+    titleStyle: TextStyle,
+    dateStyle: TextStyle,
+    bodyStyle: TextStyle,
+    dateTitleGapPx: Int,
+    titleBodyGapPx: Int,
+    horizontalMarginDp: Dp,
+    verticalMarginDp: Dp,
+    imageBlockHeightPx: Int,
+    images: Map<ReaderImageKey, ImageBitmap?>,
+    pageLeftPx: Float,
+    pageTopPx: Float,
+    pageWidthPx: Float,
+    pageHeightPx: Float,
+    density: Density,
+    onTitleClick: (() -> Unit)?,
+) {
+    val colors = Ink.colors
+    val ranges = remember(chapter.body) { splitLogicalLines(chapter.body) }
+    val missingTitle = stringResource(R.string.reader_image_missing)
+    val missingHint = stringResource(R.string.reader_image_missing_hint)
+    val loadingText = stringResource(R.string.reader_image_loading)
+    Box(
+        Modifier.offset { IntOffset(pageLeftPx.roundToInt(), pageTopPx.roundToInt()) }
+            .width(with(density) { pageWidthPx.toDp() })
+            .height(with(density) { pageHeightPx.toDp() })
+            .background(colors.paper)
+            .testTag("reader_continuous"),
+    ) {
+        SelectionContainer {
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = horizontalMarginDp, vertical = verticalMarginDp),
+            ) {
+                Text(
+                    DiaryDates.formatDate(chapter.diaryDate) + " · " + DiaryDates.formatMinute(chapter.minute),
+                    style = dateStyle,
+                )
+                Spacer(Modifier.height(with(density) { dateTitleGapPx.toDp() }))
+                Text(
+                    layout.titleText,
+                    style = titleStyle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier,
+                )
+                Spacer(Modifier.height(with(density) { titleBodyGapPx.toDp() }))
+                ranges.forEachIndexed { index, (start, end) ->
+                    if (start == end) {
+                        val heightPx = metrics.lines.getOrNull(index)?.heights?.sum() ?: 1
+                        Spacer(Modifier.height(with(density) { heightPx.toDp() }))
+                    } else {
+                        Text(
+                            chapter.body.substring(start, end),
+                            style = bodyStyle,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                chapter.images.forEachIndexed { index, _ ->
+                    val key = ReaderImageKey(chapter.id, index)
+                    val bitmap = images[key]
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(with(density) { imageBlockHeightPx.toDp() })
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            bitmap != null -> Image(
+                                bitmap = bitmap,
+                                contentDescription = stringResource(R.string.reader_image_page, index + 1),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            images.containsKey(key) -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(missingTitle, style = InkType.emptyBody, color = colors.muted)
+                                Text(
+                                    missingHint,
+                                    style = InkType.chip,
+                                    color = colors.muted,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            else -> Text(loadingText, style = InkType.chip, color = colors.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReaderToolbar(
     title: String,
     fontScale: Float,
+    bookmarkLabel: String,
+    bookmarkEnabled: Boolean,
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
+    onBookmark: () -> Unit,
     onCycleFontScale: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1005,6 +1321,17 @@ private fun ReaderToolbar(
             Text(stringResource(R.string.reader_toc), style = InkType.chip, color = colors.primary)
         }
         TextButton(
+            onClick = onBookmark,
+            enabled = bookmarkEnabled,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("reader_bookmark"),
+        ) {
+            Text(
+                bookmarkLabel,
+                style = InkType.chip,
+                color = if (bookmarkEnabled) colors.primary else colors.muted,
+            )
+        }
+        TextButton(
             onClick = onCycleFontScale,
             modifier = Modifier.heightIn(min = 48.dp).testTag("reader_font"),
         ) {
@@ -1020,6 +1347,8 @@ private fun ReaderToolbar(
 @Composable
 private fun ReaderBottomBar(
     progressText: String,
+    prevLabel: String,
+    nextLabel: String,
     canPrev: Boolean,
     canNext: Boolean,
     onPrev: () -> Unit,
@@ -1034,9 +1363,9 @@ private fun ReaderBottomBar(
         TextButton(
             onClick = onPrev,
             enabled = canPrev,
-            modifier = Modifier.testTag("reader_prev"),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("reader_prev"),
         ) {
-            Text(stringResource(R.string.reader_prev_page), style = InkType.chip)
+            Text(prevLabel, style = InkType.chip)
         }
         Text(
             progressText,
@@ -1050,9 +1379,9 @@ private fun ReaderBottomBar(
         TextButton(
             onClick = onNext,
             enabled = canNext,
-            modifier = Modifier.testTag("reader_next"),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("reader_next"),
         ) {
-            Text(stringResource(R.string.reader_next_page), style = InkType.chip)
+            Text(nextLabel, style = InkType.chip)
         }
     }
 }

@@ -348,5 +348,7 @@ class EditorAndTimelineTest {
         override suspend fun deleteBook(bookId: String) = error("unexpected")
         override suspend fun readingChapter(bookId: String, ordinal: Int) = error("unexpected")
         override suspend fun saveProgress(bookId: String, progress: BookProgress) = error("unexpected")
+        override suspend fun saveBookmark(bookId: String, progress: BookProgress) = error("unexpected")
+        override suspend fun clearBookmark(bookId: String) = error("unexpected")
     }
 }

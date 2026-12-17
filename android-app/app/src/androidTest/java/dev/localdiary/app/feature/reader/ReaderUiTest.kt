@@ -2,14 +2,20 @@ package dev.localdiary.app.feature.reader
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.data.db.DiaryDb
+import dev.localdiary.app.data.db.entity.AnchorEntity
 import dev.localdiary.app.data.db.testAsset
 import dev.localdiary.app.data.db.testEntry
 import dev.localdiary.app.data.db.testImage
@@ -18,9 +24,13 @@ import dev.localdiary.app.data.reader.MemoryReaderPreferences
 import dev.localdiary.app.data.reader.ReaderFontScale
 import dev.localdiary.app.data.repo.RoomDiaryRepository
 import dev.localdiary.app.domain.BookRules
+import dev.localdiary.app.domain.model.BookChapterSummary
 import dev.localdiary.app.domain.model.BookCreateResult
 import dev.localdiary.app.domain.model.BookEntryRef
+import dev.localdiary.app.domain.model.BookProgress
 import dev.localdiary.app.domain.model.BookSpec
+import dev.localdiary.app.domain.model.BookSummary
+import dev.localdiary.app.domain.model.ReadingChapter
 import dev.localdiary.app.feature.editor.EditorSessions
 import dev.localdiary.app.feature.testBackupManager
 import dev.localdiary.app.feature.testTxtManager
@@ -29,6 +39,7 @@ import dev.localdiary.app.ui.components.LocalAssetStore
 import dev.localdiary.app.ui.theme.DiaryTheme
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.flow.first
@@ -36,6 +47,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -141,6 +153,22 @@ class ReaderUiTest {
     }
 
     private fun progressAnchor() = runBlocking { db.anchorDao().get(bookId, "PROGRESS") }
+
+    private fun bookmarkAnchor() = runBlocking { db.anchorDao().get(bookId, "BOOKMARK") }
+
+    private fun bookmarkMatches(anchor: AnchorEntity?): Boolean = runBlocking {
+        val bookmark = db.anchorDao().get(bookId, "BOOKMARK")
+        bookmark != null && anchor != null &&
+            bookmark.ordinal == anchor.ordinal &&
+            bookmark.block == anchor.block &&
+            bookmark.offset16 == anchor.offset16
+    }
+
+    private fun nodeText(tag: String): String {
+        val config = ui.onNodeWithTag(tag).fetchSemanticsNode().config
+        val text = runCatching { config[SemanticsProperties.Text] }.getOrNull()
+        return text?.joinToString("") { it.text }.orEmpty()
+    }
 
     @Test
     fun readerStartsAtCoverTurnsPagesKeepsAnchorAndContinuesAtProgress() {
@@ -374,5 +402,270 @@ class ReaderUiTest {
         val back = progressAnchor()!!
         assertEquals(0, back.block)
         assertEquals(0, back.offset16)
+    }
+
+    @Test
+    fun readerBookmarkTogglesOnSamePageReplacesOnAnotherAndKeepsProgressIndependent() {
+        val longBody = (1..200).joinToString("\n") { "第${it}行" }
+        runBlocking {
+            db.documentDao().insert(testEntry("e1", diaryDate = "2026-12-16", title = "长篇", body = longBody))
+        }
+        bookId = createBook("书签书", "e1")
+        launchUi()
+        openBook("书签书")
+        ui.onNodeWithTag("book_read").performClick()
+        waitFor(hasTestTag("reader_start"))
+        ui.onNodeWithTag("reader_start").performClick()
+        waitProgress("第 1/1 篇 · 本篇第 1/")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 0 && it.offset16 == 0 } == true
+        }
+
+        for (tag in listOf("reader_back", "reader_toc", "reader_font", "reader_bookmark", "reader_prev", "reader_next")) {
+            ui.onNodeWithTag(tag).assertHeightIsAtLeast(48.dp)
+            ui.onNodeWithTag(tag).assertWidthIsAtLeast(48.dp)
+        }
+        waitFor(hasTestTag("reader_bookmark") and hasText("书签"))
+
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 2/")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 0 && it.offset16 > 0 } == true
+        }
+        val pageTwo = progressAnchor()!!
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkMatches(pageTwo) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+        assertEquals(pageTwo, progressAnchor())
+
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 3/")
+        ui.waitUntil(10000) { progressAnchor()?.let { it.offset16 > pageTwo.offset16 } == true }
+        val pageThree = progressAnchor()!!
+        waitFor(hasTestTag("reader_bookmark") and hasText("替换书签"))
+
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        waitFor(hasTestTag("reader_bookmark_replace_confirm"))
+        ui.onNodeWithTag("reader_bookmark_replace_cancel").performClick()
+        ui.waitUntil(10000) {
+            ui.onAllNodes(hasTestTag("reader_bookmark_replace_confirm"))
+                .fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue(bookmarkMatches(pageTwo))
+        assertEquals(pageThree, progressAnchor())
+
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        waitFor(hasTestTag("reader_bookmark_replace_confirm"))
+        ui.onNodeWithTag("reader_bookmark_replace_confirm").performClick()
+        ui.waitUntil(10000) { bookmarkMatches(pageThree) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+        assertEquals(pageThree, progressAnchor())
+
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 4/")
+        ui.waitUntil(10000) { progressAnchor()?.let { it.offset16 > pageThree.offset16 } == true }
+        waitFor(hasTestTag("reader_bookmark") and hasText("替换书签"))
+        assertTrue(bookmarkMatches(pageThree))
+
+        ui.onNodeWithTag("reader_prev").performClick()
+        waitProgress("第 1/1 篇 · 本篇第 3/")
+        ui.waitUntil(10000) { progressAnchor() == pageThree }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkAnchor() == null }
+        waitFor(hasTestTag("reader_bookmark") and hasText("书签"))
+        assertEquals(pageThree, progressAnchor())
+    }
+
+    @Test
+    fun readerBookmarkSurvivesFontChangeAndReopeningBook() {
+        val longBody = (1..200).joinToString("\n") { "第${it}行" }
+        runBlocking {
+            db.documentDao().insert(testEntry("e1", diaryDate = "2026-12-16", title = "长篇", body = longBody))
+        }
+        bookId = createBook("书签长书", "e1")
+        launchUi()
+        openBook("书签长书")
+        ui.onNodeWithTag("book_read").performClick()
+        waitFor(hasTestTag("reader_start"))
+        ui.onNodeWithTag("reader_start").performClick()
+        waitProgress("第 1/1 篇 · 本篇第 1/")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 0 && it.offset16 == 0 } == true
+        }
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 2/")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 0 && it.offset16 > 0 } == true
+        }
+        val bookmarked = progressAnchor()!!
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkMatches(bookmarked) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 3/")
+        ui.waitUntil(10000) { progressAnchor()?.let { it.offset16 > bookmarked.offset16 } == true }
+        val progress = progressAnchor()!!
+        waitFor(hasTestTag("reader_bookmark") and hasText("替换书签"))
+
+        ui.onNodeWithTag("reader_font").performClick()
+        ui.waitUntil(10000) { runBlocking { prefs.fontScale.first() } == ReaderFontScale.LARGE }
+        ui.waitForIdle()
+        waitProgress("第 1/1 篇")
+        ui.waitUntil(10000) { progressAnchor() == progress && bookmarkMatches(bookmarked) }
+        val progressText = nodeText("reader_progress_line")
+        assertTrue(progressText.isNotEmpty())
+        val labelAfterFont = nodeText("reader_bookmark")
+        assertTrue(labelAfterFont == "取消书签" || labelAfterFont == "替换书签")
+
+        ui.onNodeWithTag("reader_back").performClick()
+        waitFor(hasTestTag("book_detail"))
+        waitFor(hasText("继续阅读"))
+        ui.onNodeWithTag("book_read").performClick()
+        waitProgress("第 1/1 篇")
+        ui.waitUntil(10000) { nodeText("reader_progress_line") == progressText }
+        ui.waitUntil(10000) { progressAnchor() == progress && bookmarkMatches(bookmarked) }
+        val labelAfterReopen = nodeText("reader_bookmark")
+        assertTrue(labelAfterReopen == "取消书签" || labelAfterReopen == "替换书签")
+    }
+
+    @Test
+    fun readerBookmarkOnImagePageSurvivesReopenAndFontChange() {
+        runBlocking {
+            db.documentDao().insert(
+                testEntry("e1", diaryDate = "2026-12-16", title = "图册", body = "图文的正文"),
+            )
+            db.assetDao().insert(testAsset())
+            db.documentImageDao().insert(testImage("e1", 0))
+        }
+        bookId = createBook("图册书签", "e1")
+        val root = File(context.cacheDir, "reader-test-${UUID.randomUUID()}").apply { mkdirs() }
+        tempRoots += root
+        launchUi(AssetStore(root, root))
+        openBook("图册书签")
+        ui.onNodeWithTag("book_read").performClick()
+        waitFor(hasTestTag("reader_start"))
+        ui.onNodeWithTag("reader_start").performClick()
+        waitProgress("第 1/1 篇 · 本篇第 1/2 页")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 0 && it.offset16 == 0 } == true
+        }
+        tapRight()
+        waitProgress("第 1/1 篇 · 本篇第 2/2 页")
+        ui.waitUntil(10000) {
+            progressAnchor()?.let { it.ordinal == 0 && it.block == 1 && it.offset16 == 0 } == true
+        }
+        val imageProgress = progressAnchor()!!
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkMatches(imageProgress) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkAnchor() == null }
+        waitFor(hasTestTag("reader_bookmark") and hasText("书签"))
+        ui.waitUntil(10000) { progressAnchor() == imageProgress }
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { bookmarkMatches(imageProgress) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+
+        ui.onNodeWithTag("reader_back").performClick()
+        waitFor(hasTestTag("book_detail"))
+        waitFor(hasText("继续阅读"))
+        ui.onNodeWithTag("book_read").performClick()
+        waitProgress("第 1/1 篇 · 本篇第 2/2 页")
+        ui.waitUntil(10000) { progressAnchor() == imageProgress && bookmarkMatches(imageProgress) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+
+        ui.onNodeWithTag("reader_font").performClick()
+        ui.waitUntil(10000) { runBlocking { prefs.fontScale.first() } == ReaderFontScale.LARGE }
+        ui.waitForIdle()
+        waitProgress("第 1/1 篇 · 本篇第 2/2 页")
+        ui.waitUntil(10000) { progressAnchor() == imageProgress && bookmarkMatches(imageProgress) }
+        waitFor(hasTestTag("reader_bookmark") and hasText("取消书签"))
+    }
+
+    @Test
+    fun readerContinuousModeScrollsAndBookmarksTheCurrentLine() {
+        val body = (1..20).joinToString("\n") { "第${it}行正文" }
+        val chapter = ReadingChapter(
+            id = "c1",
+            ordinal = 0,
+            title = "连续",
+            body = body,
+            diaryDate = LocalDate.of(2026, 12, 16),
+            minute = 600,
+            images = emptyList(),
+        )
+        val summary = BookChapterSummary(
+            id = "c1",
+            ordinal = 0,
+            sourceId = null,
+            diaryDate = LocalDate.of(2026, 12, 16),
+            minute = 600,
+            title = "连续",
+            preview = "",
+            imageCount = 0,
+        )
+        val state = ReaderUiState(
+            loading = false,
+            book = BookSummary("b1", "连续书", BookRules.COVER_CLOTH, 0, 1, 0),
+            chapters = listOf(summary),
+            place = ReaderPlace.CHAPTER,
+            chapterOrdinal = 0,
+            chapter = chapter,
+            anchor = BookProgress(0, 0, 0),
+            savedProgress = BookProgress(0, 0, 0),
+        )
+        var settled: BookProgress? = null
+        var savedBookmark: BookProgress? = null
+        ui.setContent {
+            DiaryTheme {
+                Box(Modifier.size(360.dp, 195.dp)) {
+                    ReaderScreen(
+                        state = state,
+                        fontScale = ReaderFontScale.NORMAL,
+                        store = null,
+                        onBack = {},
+                        onRetryLoad = {},
+                        onEnterBook = {},
+                        onNextChapter = {},
+                        onPrevChapter = {},
+                        onPrevFromEnd = {},
+                        onJumpToChapter = {},
+                        onPageSettled = { settled = it },
+                        onLastPageSettled = {},
+                        onRetryChapter = {},
+                        onOpenCover = {},
+                        onCycleFontScale = {},
+                        onDismissProgressError = {},
+                        onSaveBookmark = { savedBookmark = it },
+                        onClearBookmark = {},
+                        onDismissBookmarkNotice = {},
+                    )
+                }
+            }
+        }
+        waitFor(hasTestTag("reader_continuous"))
+        assertTrue(ui.onAllNodes(hasText("第1行正文")).fetchSemanticsNodes().isNotEmpty())
+        waitFor(hasTestTag("reader_progress_line") and hasText("连续阅读", substring = true))
+        repeat(6) {
+            if (settled == null) {
+                ui.onNodeWithTag("reader_continuous").performTouchInput {
+                    down(center)
+                    moveBy(Offset(0f, -120f), 300)
+                    up()
+                }
+                ui.waitForIdle()
+            }
+        }
+        ui.waitUntil(10000) { settled != null }
+        assertEquals(0, settled!!.ordinal)
+        assertTrue(settled.offset16 > 0)
+        ui.onNodeWithTag("reader_bookmark").performClick()
+        ui.waitUntil(10000) { savedBookmark != null }
+        assertEquals(settled, savedBookmark)
+        assertTrue(savedBookmark!!.offset16 > 0)
     }
 }
