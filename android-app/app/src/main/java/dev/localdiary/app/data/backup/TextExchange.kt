@@ -55,7 +55,7 @@ object TextExchange {
             throw Rejected(Failure.INVALID_ENCODING)
         }
         val normalized = EntryRules.normalizeLineEndings(raw)
-        if (normalized.isBlank()) throw Rejected(Failure.EMPTY)
+        if (normalized.all { it.isWhitespace() || it == '\uFEFF' }) throw Rejected(Failure.EMPTY)
         if (normalized.length > EntryRules.MAX_BODY_LENGTH) throw Rejected(Failure.TOO_LONG)
         if (normalized.contains('\u0000') || EntryRules.hasUnpairedSurrogate(normalized)) {
             throw Rejected(Failure.INVALID_CHARACTERS)

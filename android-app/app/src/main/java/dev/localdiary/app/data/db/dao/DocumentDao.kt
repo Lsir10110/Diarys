@@ -31,7 +31,8 @@ interface DocumentDao {
 
     @Query(
         """
-        SELECT id,draft_of,diary_date,minute,title,substr(body,1,96) AS preview,updated_ms,revision,
+        SELECT id,draft_of,diary_date,minute,title,substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
+            8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,updated_ms,revision,
          (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
         FROM document AS d
         WHERE kind='DRAFT' AND deleted_ms IS NULL

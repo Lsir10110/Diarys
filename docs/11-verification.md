@@ -541,3 +541,35 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 ### 未验证项
 
 本轮使用同一主机上的两台模拟器与主机中转文件，不是实体设备之间的真实传输；验证了 API 31 到 API 26 的跨版本恢复。未执行实体机、实体机之间不经过主机的文件传递、云端 SAF 提供方、API 36、超大备份、真实磁盘写满、恢复过程中强杀进程。备份源数据由样包恢复而来，不是设备 A 手工全新写入。书籍阅读界面的锚点跳转与章节显示需等 T13 书架和 T16 真实书籍恢复后再验。
+
+## T11.1 边界测试返修
+
+2026-12-17，基于 T12 的 `a4e0a55`，处理用户提交的 T11 边界测试报告。报告证据位于仓库外 `D:\Diarys\T11-qa-evidence\`：`T11BoundaryTest.kt`、`API26.xml`、`API31.xml`，报告记录新增 8 项边界测试在 API 26/API 31 各 5 通过 3 失败。本轮将 `T11BoundaryTest.kt` 纳入 `android-app/app/src/androidTest/java/dev/localdiary/app/data/backup/`，并新增 1 项恢复空间边界测试与 1 项 JVM 容量预警规则测试；未改数据库 schema、未新增依赖。
+
+### 复现与修复
+
+| 缺陷 | 根因与修复 | 回归证据 |
+|---|---|---|
+| BUG-01 旧备份可被当作本次导出成功 | 导出路径现在保留 `ArchiveWriter.writeLocked` 返回的 `ManifestV1`，回读结果必须与本次清单完整相等，否则返回 `VERIFY_FAILED` 且不更新 `lastVerifiedMs`；独立 `checkBackup` 仍可校验旧包自身。 | `T11BoundaryTest.rejectOldReadbackWithSameCounts`（旧包导出时间 `1800000000000`，最近校验保持该值）；原 `BackupManagerTest` 6 项继续通过。 |
+| BUG-02 双 BOM 空 TXT 可导入 | `TextExchange.parseImport` 的空内容判定将空白字符与剩余 `U+FEFF` 都视为空，正文内部的 FEFF 保留。 | `T11BoundaryTest.rejectDoubleBomOnly`；`TextExchangeTest.parseImportRejectsBlankAndBomOnlyFiles` 新增双 BOM 与内部 FEFF 断言。 |
+| BUG-03 前导换行草稿预览为空 | `DocumentDao.drafts()` 的 96 单元预览先按 timeline/search 的同一空白清单位执行 `ltrim` 再 `substr`。 | `T11BoundaryTest.previewSkipsLeadingBlankLines`（96 个换行后显示「正文首行」）。 |
+| 恢复空间估算重复计入已占空间 | 恢复预览与提交阶段只预留尚未占用的 `recordsBytes*6 + 64MiB`；源包、暂存库和暂存图片已存在，图片提交为同卷原子移动，不复制媒体。 | 新增 `T11BoundaryTest.restoreReservesOnlyRemainingDiskGrowth`（可用空间恰好等于剩余增长时恢复成功）。 |
+| 容量预警漏 256 MiB 记录文件阈值 | `usage()` 用计数输出流扫描记录字节；`isBackupNearLimit` 统一检查图片数 80%、总占用 80%、ZIP 80% 与记录文件 80%，扫描 LIMIT 失败视为接近上限，非 LIMIT 异常不误报。 | 新增 `BackupLimitRulesTest.nearLimitCoversEveryArchiveLimitAtEightyPercent`（JVM）。 |
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+.\gradlew.bat --offline :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+# 定向备份相关测试（API 26 + API 31）
+.\gradlew.bat --offline :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.data.backup.T11BoundaryTest,dev.localdiary.app.data.backup.RestoreManagerTest,dev.localdiary.app.data.backup.BackupManagerTest
+.\gradlew.bat --offline :app:connectedDebugAndroidTest
+~~~
+
+- JVM 53/53 通过（T11 的 52 项 + `BackupLimitRulesTest` 1 项；`TextExchangeTest` 仍为 8 项方法，但增加了双 BOM/内部 FEFF 断言）。`T11BoundaryTest` 现为 9 项，`RestoreManagerTest` 10 项，`BackupManagerTest` 6 项；定向备份测试在 API 26（emulator-5558）与 API 31（emulator-5556）各 25/25 通过。
+- 全量 instrumentation 共 96 项（原 87 + 纳入 QA 8 + 本轮空间测试 1）：API 26 在双设备并行运行时 96/96 通过；API 31 同次 95/96，唯一失败是 `ReviewFlowTest.leapDayPrefillMetadataFavoriteAndReturnToSelectedDay` 在 `ReviewFlowTest.kt:102` 等待「旅行」超时。随后隔离 API 26、仅保留 API 31 重跑全套，API 31 96/96 通过。该 `ReviewFlowTest` 等待属于既有 UI 测试稳定性问题（T11 文档已记录 API 36 同类现象及其等待修改），与本轮备份逻辑无关；本轮未修改该测试或扩大 T11.1 范围，保留为已知测试脆弱点。
+- Debug、AndroidTest、Debug/Release 构建通过；Lint 0 错误、8 条既有警告、1 条提示（与 T11 相同）。证据日志（工作区忽略目录）：`t11_1_targeted.log`、`t11_1_full.log`、`t11_1_full_api31.log`、`t11_1_review.log`、`t11_1_review_single.log`、`t11_1_build_lint.log`。
+
+### 未验证项与观察项
+
+本返修未新增代码真实数据，不涉及真机、中文输入法或 SAF 提供方的新验证；QA 报告中“真实磁盘写满/断电强杀、近 2 GiB 大包、数万篇/大量图片性能、第三方云盘提供方”等未验证项继续保留。`usage()` 的完整记录字节扫描在超大库（数万篇/接近 256 MiB 记录上限）上的耗时和 UI 响应尚未做容量/性能测试，列为后续容量测试观察项。

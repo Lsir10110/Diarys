@@ -15,6 +15,7 @@ import dev.localdiary.app.data.archive.ArchiveSummary
 import dev.localdiary.app.data.archive.ArchiveValidator
 import dev.localdiary.app.data.archive.ArchiveWritePhase
 import dev.localdiary.app.data.archive.ArchiveWriter
+import dev.localdiary.app.data.archive.ManifestV1
 import dev.localdiary.app.data.archive.eachAsset
 import dev.localdiary.app.data.archive.Table
 import dev.localdiary.app.data.archive.TargetNotEmptyException
@@ -39,6 +40,17 @@ internal class RestoreHooks {
     var afterImagesMoved: Int? = null
     var afterTableCopied: (suspend (Table) -> Unit)? = null
 }
+
+internal fun isBackupNearLimit(
+    assetCount: Int,
+    totalBytes: Long,
+    recordsBytes: Long?,
+    recordsTooLarge: Boolean,
+): Boolean = assetCount >= ArchiveLimits.ASSETS * 4 / 5 ||
+    totalBytes >= ArchiveLimits.TOTAL * 4 / 5 ||
+    totalBytes >= ArchiveLimits.ZIP * 4 / 5 ||
+    recordsTooLarge ||
+    (recordsBytes != null && recordsBytes >= ArchiveLimits.RECORDS * 4 / 5)
 
 /**
  * Coordinates whole-database backup export/check. Export receives only a freshly created
@@ -79,6 +91,7 @@ class BackupManager(
         }
         var maintenanceHeld = true
         var exportedAt = 0L
+        lateinit var expectedManifest: ManifestV1
         try {
             onProgress(BackupProgress(BackupProgressPhase.PREPARING))
             if (!sessions.flushAll()) {
@@ -89,7 +102,7 @@ class BackupManager(
             }
             exportedAt = clockProvider.now().toEpochMilli()
             try {
-                writeGate.withLock {
+                expectedManifest = writeGate.withLock {
                     images.reclaimLocked(database, database.assetDao().orphanAssets())
                     writer.writeLocked(
                         db = database,
@@ -127,7 +140,7 @@ class BackupManager(
             maintenanceHeld = false
             onProgress(BackupProgress(BackupProgressPhase.VERIFYING))
             val verification = try {
-                verifyTarget(uri)
+                verifyTarget(uri, expectedManifest)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -205,9 +218,9 @@ class BackupManager(
                 validator.withStaged(copy) { summary, staged, root ->
                     val backupSummary = summary.toBackupSummary()
                     previewSummary = backupSummary
-                    val assetBytes = staged.archiveDao().assetBytes()
-                    val required = archiveBytes + assetBytes + summary.manifest.recordsBytes * 6 +
-                        64L * 1024 * 1024
+                    // The source copy, staged images, and staging DB already occupy space here.
+                    // Reserve only the remaining database/journal growth; restore moves images.
+                    val required = summary.manifest.recordsBytes * 6 + 64L * 1024 * 1024
                     if (!hasSpace(required)) {
                         return@withStaged RestoreBackupResult.Blocked(
                             backupSummary,
@@ -279,9 +292,8 @@ class BackupManager(
                 return RestoreBackupResult.Blocked(preview.summary, preview.archiveBytes, BackupFailure.EDITOR_BUSY)
             }
             onProgress(BackupProgress(BackupProgressPhase.RESTORING))
-            val assetBytes = staged.archiveDao().assetBytes()
-            val required = preview.archiveBytes + assetBytes + summary.manifest.recordsBytes * 6 +
-                64L * 1024 * 1024
+            // Source, staged images, and temporary DB are already on disk; no duplicate media copy.
+            val required = summary.manifest.recordsBytes * 6 + 64L * 1024 * 1024
             if (!hasSpace(required)) {
                 return RestoreBackupResult.Blocked(preview.summary, preview.archiveBytes, BackupFailure.SPACE)
             }
@@ -333,9 +345,22 @@ class BackupManager(
         val assetBytes = dao.assetBytes()
         val assetCount = dao.assetCount()
         val total = dbBytes + assetBytes
-        val near = assetCount >= ArchiveLimits.ASSETS * 4 / 5 ||
-            total >= ArchiveLimits.TOTAL * 4 / 5 ||
-            total >= ArchiveLimits.ZIP * 4 / 5
+        var recordsBytes: Long? = null
+        var recordsTooLarge = false
+        try {
+            val counter = CountingOutputStream()
+            writeGate.withLock {
+                ArchiveRecords.writeLocked(database, counter, clockProvider.now().toEpochMilli())
+            }
+            recordsBytes = counter.count
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ArchiveRejected) {
+            if (e.issue == ArchiveIssue.LIMIT) recordsTooLarge = true
+        } catch (_: Exception) {
+            // Keep asset/count warnings even if the exact record scan cannot complete.
+        }
+        val near = isBackupNearLimit(assetCount, total, recordsBytes, recordsTooLarge)
         BackupUsageInfo(
             databaseBytes = dbBytes,
             assetBytes = assetBytes,
@@ -355,7 +380,10 @@ class BackupManager(
         return available >= required
     }
 
-    private suspend fun verifyTarget(uri: Uri): TargetVerification = ArchiveJobs.use(context) { dir ->
+    private suspend fun verifyTarget(
+        uri: Uri,
+        expectedManifest: ManifestV1? = null,
+    ): TargetVerification = ArchiveJobs.use(context) { dir ->
         val copy = File(dir, "target.zip")
         try {
             withContext(Dispatchers.IO) {
@@ -377,7 +405,12 @@ class BackupManager(
             return@use TargetVerification.Unreadable
         }
         try {
-            TargetVerification.Valid(validator.check(copy).toBackupSummary())
+            val summary = validator.check(copy)
+            if (expectedManifest != null && summary.manifest != expectedManifest) {
+                TargetVerification.Invalid(BackupFailure.VERIFY_FAILED)
+            } else {
+                TargetVerification.Valid(summary.toBackupSummary())
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: ArchiveRejected) {
@@ -386,6 +419,19 @@ class BackupManager(
             TargetVerification.Invalid(BackupFailure.IO)
         } catch (e: Exception) {
             TargetVerification.Invalid(BackupFailure.UNKNOWN)
+        }
+    }
+
+    private class CountingOutputStream : OutputStream() {
+        var count: Long = 0
+            private set
+
+        override fun write(b: Int) {
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            count += len
         }
     }
 

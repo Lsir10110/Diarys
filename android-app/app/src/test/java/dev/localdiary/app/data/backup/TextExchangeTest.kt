@@ -31,6 +31,8 @@ class TextExchangeTest {
             TextExchange.Failure.EMPTY,
             rejected(ByteArrayInputStream(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))),
         )
+        assertEquals(TextExchange.Failure.EMPTY, rejected(bytes("\uFEFF\uFEFF")))
+        assertEquals("a\uFEFFb", TextExchange.parseImport(bytes("a\uFEFFb")))
     }
 
     @Test
