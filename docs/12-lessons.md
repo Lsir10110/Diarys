@@ -67,6 +67,7 @@
 | INC-011 | Compose 测试宿主缺少 `LocalAssetStore`，带图日记首页时间线异常 | T14 | 已修复，已加回归 |
 | INC-012 | API 36 全量 instrumentation 中途模拟器进程消失，空失败被误认为产品失败 | T15 | 已记录，已补定向复验 |
 | INC-013 | 书签断言把 PROGRESS 锚点与 BOOKMARK 整体比较导致超时；API 36 上连续阅读 `swipeUp()` 不滚动 | T16 | 已修复，已加回归 |
+| INC-014 | DataStore 损坏测试字节被当作有效空偏好；空库隐藏底部栏导致「我的」不可达；文案子串断言命中多节点 | T17 | 已修复，已加回归 |
 
 ## 4. 事件详情
 
@@ -483,6 +484,36 @@ T15：API 26 全量 114/114 通过（`t15_connected_api26_final.log`）；API 36
 **回归证据**
 
 T16：API 26 全量 120/120 通过（`t16_connected_api26.log`）；API 36 定向 16/16 通过（`t16_targeted_api36.log`）。见 `docs/11-verification.md` 的 T16 章节。
+
+**当前状态**
+
+已修复并验证。
+
+### INC-014 DataStore 损坏测试字节被当作有效空偏好；空库隐藏底部栏；文案子串断言命中多节点
+
+- 日期 / 状态：2026-12-17 / 已修复
+- 关联任务与提交：T17
+- 影响范围：仅测试代码；实现未出错。
+
+**现象**
+
+- `ReaderPreferencesTest` 向偏好文件写入 `"this is not a valid preferences protobuf"` 文本后期待损坏恢复提示，实际读取成功且 `preferencesReset` 未触发，测试失败。
+- `SettingsUiTest` 从空库首页找不到「我的」入口；隐私页用 `onNodeWithText("未加密", substring = true)` 断言时失败：`Expected exactly '1' node but found '2' nodes`。
+
+**根因**
+
+- DataStore 的 protobuf 解析对该文本首字节 `0x74`（`'t'`）按合法 end-group tag 处理，直接得到一个空消息，文件被视为有效空偏好；要到真正 wire 格式错误才会走 `ReplaceFileCorruptionHandler`。
+- 空库首页时间线为空时底部标签栏按 `tab != HOME || timeline.items.isNotEmpty()` 隐藏，「我的」标签不可见；需要在测试前置一条日记。
+- 隐私页段落标题与正文都含「未加密」，子串匹配命中两个语义节点。
+
+**防复发**
+
+- 损坏偏好测试使用真正解析失败的字节（如 `byteArrayOf(0x0a, 0x10, 0x01)`），而不是随意文本。
+- 依赖底部标签的 UI 测试先 seed 一条活动日记，或直接从目标路由进入；断言文案时用唯一短语或精确文本，避免对标题与正文共享子串做单节点断言。
+
+**回归证据**
+
+T17：JVM 86/86（`t17_build_lint_final.log`）；API 26 全量 127/127（`t17_connected_api26.log`）；API 36 定向 16/16（`t17_targeted_api36_settings.log`、`t17_targeted_api36_reader.log`）。见 `docs/11-verification.md` 的 T17 章节。
 
 **当前状态**
 

@@ -106,6 +106,14 @@ T05.1 是 T04 与 T05 的回归修复，不改变 T06–T18 的编号。进度�
 - 新增 `ReaderContinuousRules` 与 `ReaderContinuousChapter`：可用高度不足一行或 TalkBack 开启时进入连续阅读，使用 `SelectionContainer` 支持选择复制，滚动停稳后按行首写 `PROGRESS`，按锚点恢复滚动位置；屏幕阅读器连续模式底部按钮改为上一章/下一章；连续模式下图片整章加载，正文用 `sp` 参与系统字号缩放；工具栏与底部操作按钮补足 48 dp 触控目标；首屏标题溢出在连续模式也可点开全文。新增 `ReaderContinuousRulesTest` 4 项、`ReaderRepositoryTest` 书签 1 项、`ReaderUiTest` 书签/连续阅读 4 项与 `ReaderRestoreUiTest` 1 项；恢复测试从 `valid-v1.zip` 恢复真实书籍并在正式书架打开，核对目录、`PROGRESS` 与 `BOOKMARK`。
 - 交接 T17：T16 只在 API 26/36 模拟器与合成数据验证，未做真机 TalkBack 朗读/大字体/旋转、真实中文输入法；书签在章节被删除或重建后的越界行为（当前按无书签处理）需复核；API 36 全量 120 项未取得完整通过结果（模拟器进程中途退出，定向 16 项通过），详见 [11 验证记录](11-verification.md) 的 T16 章节。
 
+### T17 实施与交接
+
+- 2026-12-17 完成设置、隐私说明与离线/无障碍审查：`ReaderPreferences` 扩展为字号三档、翻页速度三档（慢 1.25× / 标准 1.0× / 快 0.75×）与减少动画开关（默认跟随系统动画缩放，开启后强制直接切页，并与系统「移除动画」取或）；新增 `turnSpeed`/`reduceMotion`/`preferencesReset` 流，偏好文件损坏时经 `ReplaceFileCorruptionHandler` 恢复默认并置一次性提示。阅读器的点按落定、拖动落定与甩页时长接入速度倍率与减少动画设置。新增「阅读设置」页（单选、开关、恢复提示，控件触控目标不小于 48 dp）与「隐私说明」页（未加密明文备份、卸载删除本机数据、权限边界、系统备份关闭、无网络、共享图片与书中副本风险），入口在「我的」页，路由为 `reader_settings`、`privacy`。
+- 新增 `ReaderTurnSpeedTest` 2 项（PREFERENCE 归一化、速度选项与 `TurnRules` tempo 对齐）、`ReaderPreferencesTest` 2 项（默认值读写回环、损坏文件重置并提示）、`SettingsUiTest` 3 项（设置默认与持久化、触控目标、恢复提示、隐私页文案与返回）。
+- 离线/隐私审查（Release）：合并清单除自动生成的 `dev.localdiary.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 外无 INTERNET/存储/相机等权限；`allowBackup="false"`，`backup_rules.xml` 与 `data_extraction_rules.xml` 对 root/file/database/sharedpref/external 全排除（cloud-backup 与 device-transfer）；`usesCleartextTraffic="false"`；无网络、分析、崩溃上报或图片加载类第三方依赖；`FLAG_SECURE` 已开启，主代码无 `Log.*`。
+- 验证：JVM 86/86；API 26 全量 127/127 通过；API 36 定向 16 项分两批通过（首次合并运行因模拟器进程退出中断，之后重跑）；lint 0 错误 8 警告（均为既有告警）；离线 Debug/Release 构建与单元测试通过；`docs/tools/check.py` PASS 5/5。
+- 交接 T18：T17 只在 API 26/36 模拟器与合成数据验证，未做真机 TalkBack 朗读、系统字号 2.0、横屏/旋转、真实中文输入法与飞行模式离线真机验证；A17 性能门槛、A16 手感与 T13–T16 遗留真机项仍未完成；API 36 全量 127 项未取得完整通过结果。T18 需负责 v2→v3 迁移与 V1/V2 备份回归、性能/故障回归、签名候选版本与回退演练、记录发版结论（A03、A17、A21、A25）。需要时请提醒用户做真机验证，详见 [11 验证记录](11-verification.md) 的 T17 章节。
+
 ## 3. 第一个工作日
 
 **上午交付一个能运行的空工程。** 按 [02](02-architecture.md) 初始化，合并依赖目录和备份规则。配置 debug 应用 ID 后缀。建 DiaryApp、AppContainer、MainActivity、DiaryNavHost。首页仅显示空库引导，所有操作留在本地。确认项目可在 API 26、36 启动，不需要登录或用户授权。

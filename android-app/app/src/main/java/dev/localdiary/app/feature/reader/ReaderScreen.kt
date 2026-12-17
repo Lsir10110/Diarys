@@ -93,6 +93,7 @@ import dev.localdiary.app.R
 import dev.localdiary.app.data.files.AssetStore
 import dev.localdiary.app.data.reader.ReaderFontScale
 import dev.localdiary.app.data.reader.ReaderPreferences
+import dev.localdiary.app.data.reader.ReaderTurnSpeed
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.domain.DiaryDates
 import dev.localdiary.app.domain.EntryRules
@@ -124,10 +125,14 @@ fun ReaderRoute(
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val fontScale by preferences.fontScale.collectAsStateWithLifecycle(initialValue = ReaderFontScale.NORMAL)
+    val turnSpeed by preferences.turnSpeed.collectAsStateWithLifecycle(initialValue = ReaderTurnSpeed.NORMAL)
+    val reduceMotion by preferences.reduceMotion.collectAsStateWithLifecycle(initialValue = false)
     val scope = rememberCoroutineScope()
     ReaderScreen(
         state = state,
         fontScale = fontScale,
+        turnSpeed = turnSpeed,
+        reduceMotionPreference = reduceMotion,
         store = store,
         onBack = onBack,
         onRetryLoad = vm::load,
@@ -173,6 +178,8 @@ internal fun ReaderScreen(
     onClearBookmark: () -> Unit,
     onDismissBookmarkNotice: () -> Unit,
     modifier: Modifier = Modifier,
+    turnSpeed: ReaderTurnSpeed = ReaderTurnSpeed.NORMAL,
+    reduceMotionPreference: Boolean = false,
 ) {
     val colors = Ink.colors
     val density = LocalDensity.current
@@ -324,7 +331,8 @@ internal fun ReaderScreen(
         }
         val frameBudget = remember { TurnFrameBudget() }
         var turnMode by remember { mutableStateOf(TurnMode.FOLD) }
-        var reducedMotion by remember { mutableStateOf(readAnimatorScale(context) == 0f) }
+        var systemReducedMotion by remember { mutableStateOf(readAnimatorScale(context) == 0f) }
+        val reducedMotion = reduceMotionPreference || systemReducedMotion
         val playback = remember(chapter?.id, layout, state.navigationId) {
             val ready = chapter != null && layout != null && layout.pages.isNotEmpty()
             TurnPlaybackState(
@@ -600,7 +608,7 @@ internal fun ReaderScreen(
                     }
                     val current = playback.state
                     if (current.settling || current.direction != null) return
-                    playback.tapTurn(direction, reducedMotion, 1f, scope)
+                    playback.tapTurn(direction, reducedMotion, turnSpeed.tempo, scope)
                 }
             }
         }
@@ -619,7 +627,7 @@ internal fun ReaderScreen(
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_START -> {
-                        reducedMotion = readAnimatorScale(context) == 0f
+                        systemReducedMotion = readAnimatorScale(context) == 0f
                         screenReaderEnabled = accessibilityManager?.isTouchExplorationEnabled == true
                     }
                     Lifecycle.Event.ON_STOP -> {
@@ -778,11 +786,12 @@ internal fun ReaderScreen(
                                     density = density.density,
                                     atBoundary = atBoundary,
                                     onRelease = { outcome, velocityDpPerSec ->
-                                        val tempo = if (velocityDpPerSec >= TurnRules.FLING_VELOCITY_DP_PER_SEC) {
+                                        val flingTempo = if (velocityDpPerSec >= TurnRules.FLING_VELOCITY_DP_PER_SEC) {
                                             TurnRules.LIGHT_TEMPO
                                         } else {
                                             1f
                                         }
+                                        val tempo = turnSpeed.tempo * flingTempo
                                         playback.releaseDrag(outcome, reducedMotion, tempo, scope)
                                     },
                                     onTap = { zone ->

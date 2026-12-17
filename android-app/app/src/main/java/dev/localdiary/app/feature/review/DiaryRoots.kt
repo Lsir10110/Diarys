@@ -58,6 +58,8 @@ fun DiaryRoots(
     onOpenTrash: () -> Unit,
     onOpenTurnLab: () -> Unit,
     onOpenData: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenPrivacy: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenBook: (String) -> Unit,
     onCreateBook: () -> Unit,
@@ -89,7 +91,10 @@ fun DiaryRoots(
                     }
                     Root.CALENDAR -> CalendarRoute(repository, clockProvider, onOpenEntry, onWrite)
                     Root.SHELF -> ShelfTab(repository, onOpenBook = onOpenBook, onCreateBook = onCreateBook)
-                    Root.ME -> PersonalPage(onOpenDrafts, onOpenFavorites, onSearch, onOpenTrash, onOpenData)
+                    Root.ME -> PersonalPage(
+                        onOpenDrafts, onOpenFavorites, onSearch, onOpenTrash, onOpenData,
+                        onOpenSettings, onOpenPrivacy,
+                    )
                     Root.WRITE -> Unit
                 }
             }
@@ -128,7 +133,15 @@ fun DiaryRoots(
 }
 
 @Composable
-private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -> Unit, trash: () -> Unit, data: () -> Unit) {
+private fun PersonalPage(
+    drafts: () -> Unit,
+    favorites: () -> Unit,
+    search: () -> Unit,
+    trash: () -> Unit,
+    data: () -> Unit,
+    settings: () -> Unit,
+    privacy: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(InkDimens.pagePadding())) {
         Text(stringResource(R.string.my_diary), style = InkType.wordmark, color = Ink.colors.ink)
         Spacer(Modifier.height(12.dp))
@@ -136,7 +149,10 @@ private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -
         Spacer(Modifier.height(32.dp))
         @Composable
         fun Link(icon: Int, title: Int, action: () -> Unit) {
-            Row(Modifier.fillMaxWidth().clickable(onClick = action).padding(vertical = 19.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = action,
+            ).padding(vertical = 19.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(icon), null, Modifier.size(22.dp), tint = Ink.colors.primary)
                 Spacer(Modifier.width(15.dp))
@@ -149,6 +165,8 @@ private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -
         Link(R.drawable.ic_search, R.string.search, search)
         Link(R.drawable.ic_trash, R.string.trash_title, trash)
         Link(R.drawable.ic_book, R.string.data_title, data)
+        Link(R.drawable.ic_book, R.string.reader_settings_title, settings)
+        Link(R.drawable.ic_heart, R.string.privacy_title, privacy)
     }
 }
 

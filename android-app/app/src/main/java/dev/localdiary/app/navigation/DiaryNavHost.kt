@@ -34,6 +34,8 @@ import dev.localdiary.app.feature.reader.ReaderRoute
 import dev.localdiary.app.feature.review.DiaryRoots
 import dev.localdiary.app.feature.review.FavoritesRoute
 import dev.localdiary.app.feature.review.SearchRoute
+import dev.localdiary.app.feature.settings.PrivacyScreen
+import dev.localdiary.app.feature.settings.ReaderSettingsRoute
 import dev.localdiary.app.feature.trash.TrashRoute
 
 @Composable
@@ -66,6 +68,8 @@ fun DiaryNavHost(
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
                 onOpenData = { navController.navigate(Routes.DATA) },
+                onOpenSettings = { navController.navigate(Routes.READER_SETTINGS) },
+                onOpenPrivacy = { navController.navigate(Routes.PRIVACY) },
                 onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
                 onOpenBook = { bookId -> navController.navigate(Routes.bookDetail(bookId)) },
                 onCreateBook = { navController.navigate(Routes.bookCreate()) },
@@ -92,6 +96,15 @@ fun DiaryNavHost(
                     navController.popBackStack(Routes.HOME, false)
                 },
             )
+        }
+        composable(Routes.READER_SETTINGS) {
+            ReaderSettingsRoute(
+                preferences = readerPreferences,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(Routes.PRIVACY) {
+            PrivacyScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.SEARCH) {
             SearchRoute(repository,

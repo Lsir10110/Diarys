@@ -768,3 +768,57 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 - Android 8.0 API 26 与 Android 16 API 36 只读模拟器各 122/122。包含 Room 迁移、旧包逐字节回写、V2 图文 ZIP 校验恢复，以及编辑已有照片前后文字和说明后回读。首轮旧包重写差异已修复。图片加载标记在未合并语义树中检查。
 - Gradle 离线执行 testDebugUnitTest、connectedDebugAndroidTest、assembleRelease、lintDebug 均成功。
 - 尚未在真机测试第三方中文输入法、低内存长文多图、外部相册选图期间杀进程。跨图片连续选区和文档级撤销不在本次功能范围。
+
+## T17 设置、隐私说明与离线无障碍审查
+
+### 实现范围
+
+- `ReaderPreferences`：新增 `ReaderTurnSpeed`（慢 1.25× / 标准 1.0× / 快 0.75×）、`reduceMotion`、`preferencesReset` 流；`DataStoreReaderPreferences` 支持 `ReplaceFileCorruptionHandler` 恢复默认并置一次性提示；`MemoryReaderPreferences` 支持同样的初始状态注入用于界面测试。字号档位仍为 0.9 / 1.0 / 1.15。
+- 阅读器接入：`ReaderRoute` 收集速度与减少动画偏好；`ReaderScreen` 以 `turnSpeed.tempo` 控制落定/甩页动画，`reduceMotionPreference || systemReducedMotion` 控制直接切页；系统动画缩放为 0 或用户开启减少动画时均直接切页。
+- 「阅读设置」页：字号、翻页速度单选项，减少动画开关，偏好损坏恢复提示与关闭按钮；所有可点击控件触控高度不小于 48 dp。入口在「我的」页，路由 `reader_settings`。
+- 「隐私说明」页：展示备份为未加密明文、卸载会删除本机数据、系统备份排除规则、无网络与无权限、共享图片/书中副本风险等说明；入口在「我的」页，路由 `privacy`。
+- 离线/隐私审查：Release 合并清单、备份/数据提取规则 XML、Gradle 依赖目录、`MainActivity` 的 `FLAG_SECURE`、主代码日志调用。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest
+# API 36 定向（首次合并运行中断后重跑）
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.feature.settings.SettingsUiTest,dev.localdiary.app.data.reader.ReaderPreferencesTest"
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.feature.reader.ReaderUiTest,dev.localdiary.app.feature.reader.ReaderRestoreUiTest"
+~~~
+
+- JVM 86/86 通过（T16 的 81 项 + 图文编辑器新增 3 项 + `ReaderTurnSpeedTest` 2 项）。`t17_build_lint_final.log` 显示 `BUILD SUCCESSFUL`，`testDebugUnitTest` 汇总 `tests=86 failures=0 errors=0 skipped=0`。
+- 全量 instrumentation 127 项（T16 的 120 项 + 图文编辑器 2 项 + T17 的 `SettingsUiTest` 3 项与 `ReaderPreferencesTest` 2 项）：API 26 127/127 通过（`t17_connected_api26.log`，结果 XML 归档 `t17_results_api26.xml`，`tests=127 failures=0 errors=0 skipped=0`）。
+- API 36：首次合并定向运行在 16 项中执行到第 2 项时模拟器进程退出（`t17_targeted_api36.log`，UTP 报 `Test run failed to complete. Expected 16 tests, received 2`，属 INC-012 同类现象而非产品断言失败）；冷启动后分两批重跑：`SettingsUiTest`+`ReaderPreferencesTest` 5/5 通过（`t17_targeted_api36_settings.log`），`ReaderUiTest`+`ReaderRestoreUiTest` 11/11 通过（`t17_targeted_api36_reader.log`，结果 XML 归档 `t17_results_api36_reader.xml`）。API 36 全量 127 项未运行。
+- lint：最终 0 错误 8 警告（6 条依赖版本提示、`ObsoleteSdkInt`、`UnusedResources photos_hint`），与 T16 既有告警一致；为消除新增的 `ModifierParameter` 警告，已将 `ReaderScreen` 的 `modifier` 参数移到可选参数首位（仅参数顺序调整，调用方全部使用命名参数）。
+- 自检：`docs/tools/check.py` PASS 5/5。
+- 模拟器：API 26 与 API 36 均以 `-no-snapshot-load -no-boot-anim -no-audio -no-window -gpu swiftshader_indirect` 启动；测试后已用 `adb emu kill` 关闭。
+
+| 场景 | 结果 |
+|---|---|
+| 翻页速度选项 | `ReaderTurnSpeedTest`：缺失/非法值归一化为 `NORMAL`，三档速度顺序与 `TurnRules` tempo 常量对齐。 |
+| 偏好读写回环 | `ReaderPreferencesTest.defaultsAndValuesRoundTrip`：默认字号 1.0、速度 `NORMAL`、减少动画关闭；写入后逐项读回一致。 |
+| 偏好文件损坏恢复 | `ReaderPreferencesTest.corruptFileResetsToDefaultsAndRaisesNotice`：写入非法 protobuf 字节后恢复默认并置 `preferencesReset`；`SettingsUiTest.resetNoticeIsShownAndCanBeDismissed`：设置页显示恢复提示，关闭后提示消失且标记清除。 |
+| 设置默认、持久化与触控目标 | `SettingsUiTest.readerSettingsDefaultsPersistAndMeetTouchTargets`：默认选中项与减少动画关闭；7 个可选项/开关高度不小于 48 dp；切换字号/速度/减少动画后偏好流更新；返回再进入仍保持；修改字号后再次进入验证速度与减少动画的持久化。 |
+| 隐私说明页面 | `SettingsUiTest.privacyPageExplainsDataRisksAndReturnsToMe`：页面包含未加密明文备份、卸载删除本机数据、共享图片与书中副本风险文案；点返回回到「我的」。 |
+| 既有阅读器回归 | 全量 API 26：翻页、折痕、书签、连续阅读、恢复真实书籍、离线构建等 T01–T16 与图文编辑器 127 项全部通过；T17 未新增阅读器动画时长/减少动画的界面级断言（仅 JVM 映射与既有阅读器测试回归）。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t17_build_lint.log`、`t17_build_lint_final.log`、`t17_targeted_api26.log`、`t17_connected_api26.log`、`t17_targeted_api36.log`、`t17_targeted_api36_settings.log`、`t17_targeted_api36_reader.log`；结果 XML 归档 `t17_results_api26.xml`、`t17_results_api36_reader.xml`。这些路径只作本机复现证据，不随仓库提交。
+
+### A02 离线/隐私审查结论
+
+- Release 合并清单 `app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml`：唯一权限为自动生成的 `dev.localdiary.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，无 INTERNET、存储、相机、位置或通知权限；`android:allowBackup="false"`、`android:dataExtractionRules="@xml/data_extraction_rules"`、`android:fullBackupContent="@xml/backup_rules"`、`android:usesCleartextTraffic="false"`。
+- 组件：`MainActivity` 为唯一 exported 启动入口；`androidx.startup.InitializationProvider` 与 Room `MultiInstanceInvalidationService` 均 `exported="false"`；`ProfileInstallReceiver` 虽 `exported="true"` 但受 `android.permission.DUMP` 保护。
+- `res/xml/backup_rules.xml` 与 `res/xml/data_extraction_rules.xml` 对 `root`、`file`、`database`、`sharedpref`、`external` 五个域全部排除，覆盖 cloud-backup 与 device-transfer。
+- `android-app/gradle/libs.versions.toml` 与应用依赖中未发现 okhttp、retrofit、ktor、volley、coil、picasso、glide、firebase、analytics、crashlytics、play-services 等联网、分析或图片加载第三方库。
+- `MainActivity.kt:18` 设置 `FLAG_SECURE`；主代码未发现 `Log.*` 调用。
+
+### 未验证项
+
+- 只在 API 26/36 模拟器与合成数据验证，未做真机 TalkBack 朗读、系统字号 2.0、横屏/旋转、真实中文输入法与无障碍焦点顺序手测；A01/A02 的飞行模式离线、系统备份与设备迁移仅在静态清单/规则与模拟器层面核对，未真机实测。
+- 阅读器设置中的翻页速度与减少动画未做界面级动画时长断言，只覆盖 JVM `tempo`/`normalize` 映射与既有阅读器全量回归；设置页与隐私页未做深色主题（项目当前仅浅色主题）。
+- 偏好持久化测试在同一测试进程内完成读写回环，未做真实进程被杀后重启恢复的专项验证；偏好文件损坏处理只覆盖真正 wire 格式错误，解析为空的损坏文件不会触发提示。
+- API 36 全量 127 项未运行（首次合并定向因模拟器进程退出中断，之后分两批 16/16 通过）；沿用 INC-012 的记录方式。
+- A17 性能门槛、A16 手感与 T13–T16 遗留真机项仍未完成；需要时请提醒用户做真机验证。

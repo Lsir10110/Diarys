@@ -368,4 +368,27 @@
     <string name="reader_prev_chapter">上一章</string>
     <string name="reader_next_chapter">下一章</string>
     <string name="photo_caption">添加图片说明</string>
+    <string name="reader_settings_title">阅读设置</string>
+    <string name="reader_settings_font_title">字号</string>
+    <string name="reader_settings_speed_title">翻页速度</string>
+    <string name="reader_settings_speed_slow">慢</string>
+    <string name="reader_settings_speed_normal">标准</string>
+    <string name="reader_settings_speed_fast">快</string>
+    <string name="reader_settings_reduce_motion">减少动画</string>
+    <string name="reader_settings_reduce_motion_desc">翻页时直接切换，不播放动画。系统关闭动画时始终生效。</string>
+    <string name="preferences_reset_notice">偏好设置损坏，已恢复为默认值。</string>
+    <string name="preferences_reset_dismiss">知道了</string>
+    <string name="privacy_title">隐私说明</string>
+    <string name="privacy_local_title">只保存在本机</string>
+    <string name="privacy_local_body">日记、照片、草稿和书籍只保存在这台设备上。应用不需要账号，没有网络权限，也不能同步或远程恢复。</string>
+    <string name="privacy_uninstall_title">卸载会删除本机数据</string>
+    <string name="privacy_uninstall_body">卸载应用会删除本机数据。换机或重装前，请先在「数据与备份」中导出完整备份，并在另一台设备的空库中验证可以恢复。</string>
+    <string name="privacy_backup_title">备份是未加密的明文</string>
+    <string name="privacy_backup_body">完整备份是未加密的 ZIP 文件，包含日记、图片、草稿、回收站和书中副本。拿到文件的人可以阅读。请保存到可信位置，不要把备份当作加密保险箱。</string>
+    <string name="privacy_lock_title">没有应用锁或数据库加密</string>
+    <string name="privacy_lock_body">当前版本不提供应用锁、数据库加密或远程擦除。设备解锁后，能操作设备的人可以查看内容。外部输入法、系统照片选择器、手动复制和导出不受应用控制。</string>
+    <string name="privacy_system_title">系统备份与最近任务</string>
+    <string name="privacy_system_body">应用已关闭系统自动备份，但不同厂商的换机行为可能不同。发布版本会在最近任务中遮挡应用预览；真机效果需在发布前重新核对。</string>
+    <string name="privacy_logs_title">日志与权限</string>
+    <string name="privacy_logs_body">应用不申请网络、存储、相机或麦克风权限，导入导出通过系统文件选择器完成。日志不记录标题、正文、图片、路径或文件 Uri，也不会上传任何数据。</string>
 </resources>

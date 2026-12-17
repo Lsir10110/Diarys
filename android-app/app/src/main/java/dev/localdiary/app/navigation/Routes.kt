@@ -9,6 +9,8 @@ object Routes {
     const val DRAFTS = "drafts"
     const val TURN_LAB = "turn_lab"
     const val DATA = "data"
+    const val READER_SETTINGS = "reader_settings"
+    const val PRIVACY = "privacy"
     const val FAVORITES = "favorites"
     const val BOOK_DETAIL = "book/{bookId}"
     const val BOOK_CREATE = "book_create?entryId={entryId}"
