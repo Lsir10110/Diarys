@@ -31,6 +31,9 @@ data class ReaderUiState(
     val chapter: ReadingChapter? = null,
     val chapterLoading: Boolean = false,
     val chapterError: Boolean = false,
+    /** Prefetched neighbor chapters used as the paper on the other side of a boundary turn. */
+    val previousChapter: ReadingChapter? = null,
+    val nextChapter: ReadingChapter? = null,
     val anchor: BookProgress? = null,
     val preferLastPage: Boolean = false,
     val savedProgress: BookProgress? = null,
@@ -53,8 +56,13 @@ class ReaderViewModel(
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
     private var chapterJob: Job? = null
+    private var prefetchJob: Job? = null
     private var generation = 0
     private val progressWrites = Channel<BookProgress>(Channel.CONFLATED)
+    private val chapterCache = object : LinkedHashMap<Int, ReadingChapter>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ReadingChapter>?): Boolean =
+            size > MAX_CACHED_CHAPTERS
+    }
 
     init {
         viewModelScope.launch {
@@ -75,7 +83,8 @@ class ReaderViewModel(
     }
 
     fun load() {
-        chapterJob?.cancel()
+        cancelReading()
+        chapterCache.clear()
         generation++
         _state.value = ReaderUiState(loading = true)
         viewModelScope.launch {
@@ -113,7 +122,7 @@ class ReaderViewModel(
             val requested = initialOrdinal
             val requestedValid = requested != null && chapters.any { it.ordinal == requested }
             when {
-                requestedValid && requested != null -> showChapter(
+                requestedValid -> showChapter(
                     ordinal = requested,
                     anchor = BookProgress(requested, 0, 0),
                     preferLastPage = false,
@@ -149,7 +158,7 @@ class ReaderViewModel(
             val next = s.chapters[index + 1]
             showChapter(next.ordinal, BookProgress(next.ordinal, 0, 0), preferLastPage = false, commit = true)
         } else {
-            chapterJob?.cancel()
+            cancelReading()
             generation++
             _state.update {
                 it.copy(
@@ -158,6 +167,8 @@ class ReaderViewModel(
                     chapter = null,
                     chapterLoading = false,
                     chapterError = false,
+                    previousChapter = null,
+                    nextChapter = null,
                     anchor = null,
                     preferLastPage = false,
                 )
@@ -187,7 +198,7 @@ class ReaderViewModel(
     }
 
     fun openCover() {
-        chapterJob?.cancel()
+        cancelReading()
         generation++
         _state.update {
             it.copy(
@@ -196,6 +207,8 @@ class ReaderViewModel(
                 chapter = null,
                 chapterLoading = false,
                 chapterError = false,
+                previousChapter = null,
+                nextChapter = null,
                 anchor = null,
                 preferLastPage = false,
             )
@@ -241,8 +254,31 @@ class ReaderViewModel(
         preferLastPage: Boolean,
         commit: Boolean,
     ) {
-        chapterJob?.cancel()
+        cancelReading()
         val request = ++generation
+        val cached = cachedChapter(ordinal)
+        val (previous, next) = neighborPreviews(ordinal)
+        if (cached != null) {
+            // The chapter was prefetched as the paper on the other side of a
+            // turn: show it immediately so a boundary turn lands without a spinner.
+            _state.update {
+                it.copy(
+                    place = ReaderPlace.CHAPTER,
+                    chapterOrdinal = ordinal,
+                    chapter = cached,
+                    chapterLoading = false,
+                    chapterError = false,
+                    previousChapter = previous,
+                    nextChapter = next,
+                    anchor = anchor,
+                    preferLastPage = preferLastPage,
+                    navigationId = it.navigationId + 1,
+                )
+            }
+            if (commit && !preferLastPage && anchor != null) persist(anchor)
+            prefetchNeighbors(ordinal, request)
+            return
+        }
         _state.update {
             it.copy(
                 place = ReaderPlace.CHAPTER,
@@ -250,6 +286,8 @@ class ReaderViewModel(
                 chapter = null,
                 chapterLoading = true,
                 chapterError = false,
+                previousChapter = previous,
+                nextChapter = next,
                 anchor = anchor,
                 preferLastPage = preferLastPage,
                 navigationId = it.navigationId + 1,
@@ -268,8 +306,69 @@ class ReaderViewModel(
                 _state.update { it.copy(chapterLoading = false, chapterError = true) }
                 return@launch
             }
-            _state.update { it.copy(chapter = loaded, chapterLoading = false, chapterError = false) }
+            chapterCache[loaded.ordinal] = loaded
+            _state.update {
+                it.copy(
+                    chapter = loaded,
+                    chapterLoading = false,
+                    chapterError = false,
+                    previousChapter = cachedChapterOrNull(ordinal - 1),
+                    nextChapter = cachedChapterOrNull(ordinal + 1),
+                )
+            }
             if (commit && !preferLastPage && anchor != null) persist(anchor)
+            prefetchNeighbors(ordinal, request)
+        }
+    }
+
+    private fun cancelReading() {
+        chapterJob?.cancel()
+        chapterJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+    }
+
+    private fun cachedChapterOrNull(ordinal: Int): ReadingChapter? = chapterCache[ordinal]?.also {
+        chapterCache[ordinal] = it
+    }
+
+    private fun cachedChapter(ordinal: Int): ReadingChapter? {
+        val chapter = chapterCache[ordinal] ?: return null
+        // Touch the entry so it is not the eldest when the prefetch adds more.
+        chapterCache[ordinal] = chapter
+        return chapter
+    }
+
+    private fun neighborPreviews(ordinal: Int): Pair<ReadingChapter?, ReadingChapter?> =
+        cachedChapterOrNull(ordinal - 1) to cachedChapterOrNull(ordinal + 1)
+
+    /** Loads the chapters just before and after [ordinal] so boundary turns can draw them. */
+    private fun prefetchNeighbors(ordinal: Int, request: Int) {
+        val ordinals = _state.value.chapters.map { it.ordinal }.toSet()
+        val targets = listOf(ordinal - 1, ordinal + 1).filter { it in ordinals && chapterCache[it] == null }
+        if (targets.isEmpty()) return
+        prefetchJob = viewModelScope.launch {
+            for (target in targets) {
+                // Keep the current chapter's slot: trim the cache back to the budget
+                // before the new layout competes for it.
+                val loaded = try {
+                    repository.readingChapter(bookId, target)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                chapterCache[target] = loaded
+                if (request != generation) return@launch
+                val current = _state.value
+                if (current.chapterOrdinal != ordinal) return@launch
+                _state.update {
+                    it.copy(
+                        previousChapter = if (target == ordinal - 1) loaded else it.previousChapter,
+                        nextChapter = if (target == ordinal + 1) loaded else it.nextChapter,
+                    )
+                }
+            }
         }
     }
 
@@ -279,6 +378,8 @@ class ReaderViewModel(
     }
 
     companion object {
+        const val MAX_CACHED_CHAPTERS = 3
+
         fun factory(
             repository: DiaryRepository,
             bookId: String,

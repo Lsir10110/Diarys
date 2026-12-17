@@ -665,3 +665,52 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 - 拖动翻页、折痕/裁剪平移引擎、速度判定、`FOLD`/`FLAT` 降级与纸感绘制属于 T15；连续滚动降级（可用高度不足一行）、屏幕阅读器连续阅读模式、邻页与最近三章缓存未实现；`BOOKMARK` 锚点写入/取消/替换与连续阅读属于 T16。
 - `DataStoreReaderPreferences` 的真实跨进程持久化未做界面测试，`ReaderUiTest` 使用 `MemoryReaderPreferences`；进度写入失败时的 Snackbar 分支未做故障注入测试。
 - T12 恢复出的书在正式书架中打开并核对目录与 BOOKMARK/PROGRESS 锚点的端到端界面复验仍未重做。
+
+## T15 实际书页翻页、折痕与手势
+
+2026-12-17，基于 T14 的 `9b83ff6`。使用 API 26（`diary_api26`，Android 8.0，emulator-5554）与 API 36（`diary_api36`，Android 16，emulator-5554）x86_64 模拟器及合成数据；未新增依赖与权限，Room 仍为 v2，未改 DDL。T15 修改 `TurnRules.kt`（新增 `TurnFrameBudget`）、`TurnPlaybackState.kt`（帧间隔回调）、`ReaderViewModel.kt`（三章内容缓存、前后章预取、`previousChapter`/`nextChapter`）、`ReaderChapterLayout.kt`（`ChapterLayoutCache`）、`ReaderScreen.kt`（翻页手势与绘制、图片按需解码、页面语义、纸纹、系统动画与生命周期处理）与 `strings.xml`，新增 `ReaderTurnModel.kt`、`ReaderPageDraw.kt` 与 JVM 测试 `ReaderTurnModelTest`，并在 `ReaderUiTest` 增补 4 项拖动测试。
+
+### 实现范围
+
+- 手势与落定：`TurnGestureTracker` 经 `pointerInteropFilter` 接入，沿用 `DRAG_FRACTION=0.82`、`COMMIT_PROGRESS=0.38`、甩页 `850 dp/s`、反向取消 `-700 dp/s`、方向锁定 `1.2` 与边界阻尼 `0.20`/最大 `0.12`；点按左 30%、右 30%、中间切换工具栏与上一页/下一页按钮沿用 T14。拖动、回弹、`ACTION_CANCEL`、第二指、纵向拖动与多指只修改动画进度，回弹/取消恢复已确认页且不写进度；动画期间连点由 `settling`/已有方向锁定；`ON_STOP` 取消在途手势与动画；系统动画缩放为 0 时直接切页。
+- 跨章虚拟槽与进度：`ReaderTurnModel` 用 `virtualCount = 本章页数 + 2` 表示「上一章末页/封面、本章各页、下一章首页/末页」；落定在章节页才调用 `onPageSettled`，落到槽 0 调用上一章（第一章回封面），落到末槽调用下一章（末章进末页），封面与末页仍不写 `PROGRESS`；`preferLastPage` 在章节切换后写最后一页锚点。
+- 渲染：`ReaderPageDraw` 在 Canvas 上绘制 `FOLD`（页面区坐标计算折痕，前页裁剪平移、背面镜像 `scaleX=-1` 并铺纸色 0.94，折痕附近 12–28 dp 以 8 条渐变窄带和高光/阴影模拟圆弧）与 `FLAT`（裁剪平移）；目标视觉复用章节实际布局、图片与缺失占位，也支持封面与末页作为跨章翻转目标；页面带圆角、纸色、书脊与堆叠边线，纸纹用 `ImageBitmap.imageResource(R.drawable.paper_grain)` 的 `ImageShader` 平铺并低透明度叠加。文字与图片在 composable 中预量/预收集，拖动帧不重排。
+- 缓存与图片：`ReaderViewModel` 内容缓存上限 3 章并预取前后章快照；`ChapterLayoutCache` 布局缓存上限 3 章；`requiredImages` 只收集当前已确认页、相邻候选页与首尾槽位需要的图片，`AssetStore.load(hash, imageEdge, false)` 仅在新增 key 时调用，已确认页在拖动中不变；换章、换字号或尺寸变化会重建播放状态并取消旧动画。
+- 降级：`TurnFrameBudget` 在动画每帧收到帧间隔，连续 3 帧超过 20 ms 将本次阅读会话切换为 `FLAT`；快速帧清零连续计数；系统动画缩放为 0 直接切页。表格中未列出的 A16 反向拖回、A17 真机性能等见「未验证项」。
+- 语义：阅读覆盖层通过 `semantics` 提供图片页语义（沿用 T14）与页面语义 `第 %1$d 篇，第 %2$d/%3$d 页`；首屏标题溢出时未建立拖动锁的点按先检查 `titleBounds` 展开完整标题；工具栏、目录、字号、封面、末页、缺失图片与加载失败界面沿用 T14。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest
+# T15 定向（API 36 复验）
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.feature.reader.ReaderUiTest,dev.localdiary.app.data.repo.ReaderRepositoryTest,dev.localdiary.app.feature.book.BookUiTest,dev.localdiary.app.feature.TrashFlowTest"
+~~~
+
+- JVM 77/77 通过（T14 的 71 项 + `ReaderTurnModelTest` 6 项：虚拟槽映射、跨章边界判定、初始索引夹取与 `TurnFrameBudget` 降级/快帧清零/降级保持）。
+- 全量 instrumentation 114 项（T14 的 110 项 + `ReaderUiTest` 新增 4 项）：API 26 114/114 通过（清理前 `t15_connected_api26.log`；清理后重跑 `t15_connected_api26_final.log`，`tests=114 failures=0 errors=0 skipped=0`）。
+- API 36 全量两次运行分别只完成 93/114 与 95/114：模拟器进程在测试中退出，日志出现 `device 'emulator-5554' not found`，结果 XML 将当时正在执行的 `TrashFlowTest.personalPageClearsOnlyTrashAndDraftBlocksMove`（第一次）与 `BookUiTest.detailIncomeButtonPrefillsPicker`（第二次）记为无信息的 `<failure></failure>`，UTP 报告 `Expected 114 tests, received 92/95`。两次失败用例不同且设备随后消失，未形成完整全量结果；在新起 API 36 模拟器上运行定向 14 项（`ReaderUiTest` 6、`ReaderRepositoryTest` 4、`BookUiTest` 2、`TrashFlowTest` 2）全部通过（`t15_targeted_api36.log`），确认不是产品回归。API 36 全量 114 项仍未取得完整通过结果，列为未验证项（复盘见 [12](12-lessons.md) INC-012）。
+- 清理与收尾：首次全量后把纸纹解码从 `LocalContext.current.resources` 改用 `ImageBitmap.imageResource`（消除新增 `LocalContextResourcesRead` Lint 警告），并去掉 `ReaderScreen`/`ReaderViewModel` 中 Kotlin 2.3 数据流已知恒真/恒假的空值条件（消除编译警告）；清理后重跑 `--offline` 的 `testDebugUnitTest lintDebug assembleDebug assembleRelease` 通过（`t15_build_lint_final.log`），Lint 0 错误、7 条警告（6 条依赖版本提示 + 既有 `mipmap-anydpi-v26` 的 `ObsoleteSdkInt`）、1 条提示，API 26 全量 114/114 与 API 36 定向 14/14 通过。
+- `connectedDebugAndroidTest` 仍需联网解析 UTP 插件缓存（不带 `--offline`）；自检 `docs/tools/check.py` PASS 5/5。
+
+| 场景 | 结果 |
+|---|---|
+| 纯逻辑与边界 | `ReaderTurnModelTest` 6 项：虚拟槽映射（单页章 `virtualCount=3`、首尾返回 `null`）、跨章边界判定、初始索引夹取、帧预算连续 3 帧 >20 ms 降级/快帧清零/降级保持。 |
+| 小幅拖动回弹与超过阈值落定 | `ReaderUiTest.readerSlowDragBouncesBackUnderThresholdAndTurnsOnCommit`：长文第 1 页 `PROGRESS` 为 `(0,0,0)`；慢速左拖 15% 宽度回弹后仍第 1 页且锚点不变；慢速左拖 50% 宽度落定到第 2 页，锚点 `offset16 > 0`。 |
+| 取消、纵向与多指 | `ReaderUiTest.readerCancelledVerticalAndMultiTouchDragsDoNotTurnPages`：方向锁定后 `ACTION_CANCEL`、纵向拖动、第二指按下三种情况均回弹，进度文本与 `PROGRESS` 均为第 1 页/`(0,0,0)`。 |
+| 第一章右拖回封面 | `ReaderUiTest.readerFirstPageRightDragReturnsToCoverWithoutWritingProgress`：单页章第 1 页右拖 50% 宽度回到封面（`reader_start` 与「封面」），`PROGRESS` 仍为 `(0,0,0)`；再开始阅读回到第 1 页且锚点不变。 |
+| 跨章拖动 | `ReaderUiTest.readerDragsCrossChapterBoundariesAndRestoreLastPage`：两篇单页书，第 1 章左拖进入第 2 章第 1 页并写入 `(1,0,0)`；第 2 章右拖回到第 1 章最后一页并写回 `(0,0,0)`。 |
+| 既有阅读器与回归 | `ReaderUiTest.readerStartsAtCoverTurnsPagesKeepsAnchorAndContinuesAtProgress`（点按、字号、目录、末页、继续阅读、章节跳转）与 `readerShowsMissingImagePlaceholderOnItsOwnPage`（图片缺失占位）通过；API 26 全量其余既有 104 项通过。 |
+| 构建与静态检查 | 离线 JVM/lint/Debug/Release 通过；Lint 0 错误 7 警告 1 提示。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t15_targeted_api26.log`、`t15_connected_api26.log`、`t15_connected_api26_final.log`、`t15_connected_api36.log`、`t15_connected_api36_retry.log`、`t15_targeted_api36.log`、`t15_build_lint.log`、`t15_build_lint_final.log`，以及结果 XML 归档 `t15_results_api26/`、`t15_results_api26_final/`、`t15_results_api36_targeted/`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+- 只在 API 26/36 模拟器与合成数据验证，未跑真机；折痕/纸纹实际观感、拖动跟手手感、快速连击、真实中文输入法、系统大字号、旋转与 TalkBack 朗读均未手测。
+- A16 手势表未全部做界面级自动化：拖动中途反向改变方向后释放（反向速度 `CANCEL`）只在既有 JVM `TurnRulesTest` 覆盖，Compose UI 未单独注入反向手势；边界阻尼、超过屏幕不同宽度的手势也未逐一覆盖。
+- A17 性能未测：未在 60 Hz/120 Hz 真机做翻页 100 次、切后台 10 次并记录帧/堆/分配；60 Hz P95 ≤20 ms、>50 ms <1% 未测量；`TurnFrameBudget` 的降级只在 JVM 单测覆盖，模拟器上的帧超限与 `FOLD→FLAT` 自动切换未在界面测试中触发。
+- 规模未测：长文多图、365 篇成书、数百本书与连续快速跨章拖动下的内存、最近三章内容/布局缓存与图片缓存峰值未测；相邻页变化时 `AssetStore.load` 的同步解码耗时未测。
+- `ON_STOP` 取消、系统动画缩放为 0、布局尺寸变化和配置变更后的翻页中状态只有代码路径与状态推演，无界面自动化断言；进程重建/旋转后的播放恢复未测。
+- T16 范围（连续滚动降级、屏幕阅读器连续阅读模式、`BOOKMARK` 写入、备份恢复真实书籍端到端复验）与 T14 遗留的 DataStore 持久化、进度写入失败故障注入等仍未完成。

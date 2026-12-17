@@ -64,6 +64,8 @@
 | INC-008 | 草稿预览先截断后清理，前导换行导致预览为空 | T11.1 | 已修复，已加回归 |
 | INC-009 | 恢复空间估算重复计入已占空间，容量预警漏记录文件限制 | T11.1 | 已修复，已加回归 |
 | INC-010 | Room `INSERT … SELECT` 的返回值是 rowid，被当作复制行数，成书校验误判 | T13 | 已修复，已加回归 |
+| INC-011 | Compose 测试宿主缺少 `LocalAssetStore`，带图日记首页时间线异常 | T14 | 已修复，已加回归 |
+| INC-012 | API 36 全量 instrumentation 中途模拟器进程消失，空失败被误认为产品失败 | T15 | 已记录，已补定向复验 |
 
 ## 4. 事件详情
 
@@ -423,6 +425,38 @@ T13 已修复并验证：API 31 与 API 26 全量 instrumentation 各 104/104 �
 **当前状态**
 
 T14 已修复并验证；后续新增存储相关 `CompositionLocal` 时同步更新测试宿主包装。
+
+### INC-012 API 36 全量 instrumentation 中途模拟器进程消失，空失败与不完整结果
+
+- 日期 / 状态：2026-12-17 / 已记录，已补定向复验
+- 关联任务与提交：T15
+- 影响范围：仅测试环境；API 36 全量两次运行分别只完成 93/114 与 95/114，未得到完整结果。
+
+**现象**
+
+`diary_api36` 全量运行约 1 分 40 秒时，设备 `emulator-5554` 消失，日志出现 `device 'emulator-5554' not found`；结果 XML 把当时正在执行的用例（第一次 `TrashFlowTest.personalPageClearsOnlyTrashAndDraftBlocksMove`，第二次 `BookUiTest.detailIncomeButtonPrefillsPicker`）记为无信息的 `<failure></failure>`，UTP 随后报告 `Expected 114 tests, received 92/95`，模拟器进程以退出码 1 结束。API 26 同版本全量 114/114 通过。
+
+**根因**
+
+模拟器进程在运行中退出（主机内存余量约 3 GB，使用 `-gpu swiftshader_indirect`；日志无错误文本，退出码 1）；UTP 将设备丢失时正在执行的用例记为失败且不填充失败信息。不是产品断言失败：两次“失败”用例不同，随后在新起模拟器上定向运行均通过。
+
+**为什么没拦住**
+
+没有在测试前检查主机余量与模拟器稳定性；看到 1 failed 容易直接当产品回归；XML 里的空 `<failure>` 和不完整 tests 数需要单独核对。
+
+**防复发**
+
+- 读取 connected 结果时同时核对实际执行数与总数、设备是否仍在、失败节点是否有信息；先查 `adb devices` 与日志中的 `device ... not found`，再判断产品回归。
+- 设备中途丢失时保留该次日志与 XML，在新起模拟器上对涉及类做定向复验，并在验证记录里把“全量未完成”和“定向通过”分开写。
+- 模拟器全量运行前确认主机内存充足；API 36 全量不稳定时优先用 API 26 全量 + API 36 定向覆盖，不把未完成结果写成通过。
+
+**回归证据**
+
+T15：API 26 全量 114/114 通过（`t15_connected_api26_final.log`）；API 36 定向 14/14 通过（`t15_targeted_api36.log`）；两次中断日志见 `t15_connected_api36.log`、`t15_connected_api36_retry.log`。见 `docs/11-verification.md` 的 T15 章节。
+
+**当前状态**
+
+已记录；T15 代码验证以 API 26 全量与 API 36 定向为准，API 36 全量列为未验证。
 
 ## 5. 下次开始任务前的检查清单
 

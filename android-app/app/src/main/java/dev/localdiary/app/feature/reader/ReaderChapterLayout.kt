@@ -115,6 +115,29 @@ fun buildChapterLayout(
     )
 }
 
+/**
+ * Small LRU cache for measured chapter layouts (docs/05-reader.md §8: at most
+ * three chapters in memory). Layouts are immutable so reusing them while
+ * turning across a chapter boundary never shows stale pages.
+ */
+class ChapterLayoutCache(private val maxEntries: Int = 3) {
+    private val entries = object : LinkedHashMap<String, ReaderChapterLayout>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReaderChapterLayout>?): Boolean =
+            size > maxEntries
+    }
+
+    val size: Int get() = entries.size
+
+    operator fun get(chapterId: String): ReaderChapterLayout? = entries[chapterId]
+
+    operator fun contains(chapterId: String): Boolean = entries.containsKey(chapterId)
+
+    fun getOrPut(chapterId: String, build: () -> ReaderChapterLayout): ReaderChapterLayout =
+        entries[chapterId] ?: build().also { entries[chapterId] = it }
+
+    fun clear() = entries.clear()
+}
+
 /** Splits the body into logical lines, keeping each line's UTF-16 offsets. */
 internal fun splitLogicalLines(body: String): List<Pair<Int, Int>> {
     if (body.isEmpty()) return emptyList()

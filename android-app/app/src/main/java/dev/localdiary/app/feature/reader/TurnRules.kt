@@ -98,6 +98,40 @@ object TurnRules {
     }
 }
 
+/**
+ * Frame-budget guard from docs/05-reader.md §8: a page turn degrades from the
+ * fold rendering to the flat slide once consecutive frames run over the 60 Hz
+ * budget (20 ms). It is sticky: once degraded the reader stays on the cheaper
+ * rendering until it is left.
+ */
+class TurnFrameBudget(
+    private val budgetMs: Float = 20f,
+    private val maxSlowFrames: Int = 3,
+) {
+    var slowFrames: Int = 0
+        private set
+
+    var degraded: Boolean = false
+        private set
+
+    /** Returns true once the guard has flipped to degraded. */
+    fun onFrame(durationMs: Float): Boolean {
+        if (degraded) return true
+        if (durationMs > budgetMs) {
+            slowFrames += 1
+            if (slowFrames >= maxSlowFrames) degraded = true
+        } else {
+            slowFrames = 0
+        }
+        return degraded
+    }
+
+    fun reset() {
+        slowFrames = 0
+        degraded = false
+    }
+}
+
 /** Velocity over the last ~100 ms, using only samples still inside the window. */
 class VelocitySampler(private val windowMs: Long = TurnRules.VELOCITY_WINDOW_MS) {
     private data class Sample(val timeMs: Long, val displacementPx: Float)

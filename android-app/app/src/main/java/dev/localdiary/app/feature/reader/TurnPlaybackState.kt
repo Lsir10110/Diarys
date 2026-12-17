@@ -25,6 +25,7 @@ data class TurnUiState(
 class TurnPlaybackState(
     initialPage: Int = 0,
     initialPageCount: Int = 1,
+    private val onFrameMs: ((Float) -> Unit)? = null,
 ) {
     var pageCount by mutableIntStateOf(max(1, initialPageCount))
         private set
@@ -199,8 +200,11 @@ class TurnPlaybackState(
             return
         }
         val startNanos = withFrameNanos { it }
+        var previousNanos = startNanos
         while (true) {
             val nowNanos = withFrameNanos { it }
+            onFrameMs?.invoke((nowNanos - previousNanos) / 1_000_000f)
+            previousNanos = nowNanos
             val fraction = ((nowNanos - startNanos) / 1_000_000f / durationMs)
                 .coerceIn(0f, 1f)
             val eased = 1f - (1f - fraction) * (1f - fraction)

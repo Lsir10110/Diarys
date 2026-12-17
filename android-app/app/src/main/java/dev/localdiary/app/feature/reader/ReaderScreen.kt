@@ -1,6 +1,8 @@
 package dev.localdiary.app.feature.reader
 
-import android.graphics.Bitmap
+import android.content.Context
+import android.provider.Settings
+import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,32 +35,36 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -68,11 +73,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.localdiary.app.R
@@ -86,7 +93,7 @@ import dev.localdiary.app.domain.model.BookChapterSummary
 import dev.localdiary.app.domain.model.BookProgress
 import dev.localdiary.app.domain.model.ReadingChapter
 import dev.localdiary.app.feature.book.BookCover
-import dev.localdiary.app.ui.theme.DiaryColors
+import dev.localdiary.app.feature.book.bookCoverColor
 import dev.localdiary.app.ui.theme.Ink
 import dev.localdiary.app.ui.theme.InkDimens
 import dev.localdiary.app.ui.theme.InkType
@@ -162,6 +169,10 @@ internal fun ReaderScreen(
     var toolbarVisible by rememberSaveable { mutableStateOf(true) }
     var showToc by rememberSaveable { mutableStateOf(false) }
     var expandedTitle by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
 
     LaunchedEffect(state.progressFailed, progressFailedMessage) {
         if (state.progressFailed) {
@@ -185,6 +196,7 @@ internal fun ReaderScreen(
         val pageBottomPx = constraints.maxHeight - bottomHeightPx - verticalPageInsetPx
         val pageWidthPx = (pageRightPx - pageLeftPx).coerceAtLeast(1f)
         val pageHeightPx = (pageBottomPx - pageTopPx).coerceAtLeast(1f)
+        val readerWidthPx = constraints.maxWidth.toFloat()
         val horizontalMarginDp = if (with(density) { pageWidthPx.toDp() } < 340.dp) 16.dp else 22.dp
         val horizontalMarginPx = with(density) { horizontalMarginDp.toPx() }
         val verticalMarginPx = with(density) { 24.dp.toPx() }
@@ -222,164 +234,460 @@ internal fun ReaderScreen(
         val emptyLineHeightPx = with(density) { bodyStyle.lineHeight.toPx() }.roundToInt().coerceAtLeast(1)
 
         val chapter = state.chapter
-        val layout: ReaderChapterLayout? = remember(
-            chapter?.id,
-            chapter?.body,
-            chapter?.title,
-            chapter?.diaryDate,
-            chapter?.minute,
-            chapter?.images?.size,
-            contentWidthPx,
-            contentHeightPx,
-            fontScale,
-            density,
-            measurer,
-        ) {
-            if (chapter == null) {
-                null
-            } else {
-                buildChapterLayout(
-                    chapter = chapter,
-                    measurer = measurer,
-                    titleStyle = titleStyle,
-                    dateStyle = dateStyle,
-                    bodyStyle = bodyStyle,
-                    contentWidthPx = contentWidthPx,
-                    contentHeightPx = contentHeightPx,
-                    dateTitleGapPx = dateTitleGapPx,
-                    titleBodyGapPx = titleBodyGapPx,
-                    emptyLineHeightPx = emptyLineHeightPx,
-                )
-            }
+        val layoutCache = remember(contentWidthPx, contentHeightPx, fontScale, density, measurer, colors) {
+            ChapterLayoutCache(MAX_CHAPTER_LAYOUTS)
+        }
+        fun measureChapter(target: ReadingChapter): ReaderChapterLayout = buildChapterLayout(
+            chapter = target,
+            measurer = measurer,
+            titleStyle = titleStyle,
+            dateStyle = dateStyle,
+            bodyStyle = bodyStyle,
+            contentWidthPx = contentWidthPx,
+            contentHeightPx = contentHeightPx,
+            dateTitleGapPx = dateTitleGapPx,
+            titleBodyGapPx = titleBodyGapPx,
+            emptyLineHeightPx = emptyLineHeightPx,
+        )
+        val layout: ReaderChapterLayout? = chapter?.let { c -> layoutCache.getOrPut(c.id) { measureChapter(c) } }
+        val previousLayout: ReaderChapterLayout? = state.previousChapter?.let { c ->
+            layoutCache.getOrPut(c.id) { measureChapter(c) }
+        }
+        val nextLayout: ReaderChapterLayout? = state.nextChapter?.let { c ->
+            layoutCache.getOrPut(c.id) { measureChapter(c) }
         }
         val pages = layout?.pages.orEmpty()
-        var pageIndex by remember(chapter?.id, layout, state.navigationId) {
-            mutableIntStateOf(
-                when {
-                    chapter == null || layout == null -> 0
-                    state.preferLastPage -> layout.pages.lastIndex
-                    else -> ReaderPagination.resolvePage(layout.pages, chapter.body.length, state.anchor)
+        val pageCount = pages.size
+        val chapterOrdinal = chapter?.ordinal
+        val firstOrdinal = state.chapters.firstOrNull()?.ordinal
+        val lastOrdinal = state.chapters.lastOrNull()?.ordinal
+        val chapterReady = state.place == ReaderPlace.CHAPTER &&
+            chapter != null && layout != null && pageCount > 0 &&
+            !state.chapterLoading && !state.chapterError
+        val chapterNumber = state.chapters.indexOfFirst { it.ordinal == chapterOrdinal } + 1
+
+        val startChapterPage = remember(chapter?.id, layout, state.navigationId) {
+            when {
+                chapter == null || layout == null || layout.pages.isEmpty() -> 0
+                state.preferLastPage -> layout.pages.lastIndex
+                else -> ReaderPagination.resolvePage(layout.pages, chapter.body.length, state.anchor)
+            }
+        }
+        val frameBudget = remember { TurnFrameBudget() }
+        var turnMode by remember { mutableStateOf(TurnMode.FOLD) }
+        var reducedMotion by remember { mutableStateOf(readAnimatorScale(context) == 0f) }
+        val playback = remember(chapter?.id, layout, state.navigationId) {
+            val ready = chapter != null && layout != null && layout.pages.isNotEmpty()
+            TurnPlaybackState(
+                initialPage = if (ready) ReaderTurnModel.initialVirtualIndex(startChapterPage, layout.pages.size) else 0,
+                initialPageCount = if (ready) ReaderTurnModel.virtualCount(layout.pages.size) else 1,
+                onFrameMs = { durationMs ->
+                    if (frameBudget.onFrame(durationMs)) turnMode = TurnMode.FLAT
                 },
             )
         }
-        val safePageIndex = pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-        val chapterReady = state.place == ReaderPlace.CHAPTER &&
-            chapter != null && layout != null && !state.chapterLoading && !state.chapterError
+        val gestureTracker = remember(touchSlop) { TurnGestureTracker(touchSlop) }
+        val lastTap = remember { FloatArray(2) }
 
-        fun goPrev() {
-            when (state.place) {
-                ReaderPlace.COVER -> Unit
-                ReaderPlace.END -> onPrevFromEnd()
-                ReaderPlace.CHAPTER -> {
-                    if (!chapterReady || chapter == null) return
-                    if (safePageIndex > 0) {
-                        onPageSettled(pages[safePageIndex - 1].anchor)
-                        pageIndex = safePageIndex - 1
-                    } else {
-                        onPrevChapter(chapter.ordinal)
-                    }
-                }
+        val confirmedVirtual by remember(playback) { derivedStateOf { playback.state.page } }
+        val confirmedPageIndex = (confirmedVirtual - 1).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+
+        val clothColor = state.book?.let { bookCoverColor(it.cover) } ?: colors.book
+        val untitled = stringResource(R.string.book_untitled)
+        val coverVisual = remember(state.book?.title, clothColor, pageWidthPx, density, measurer, colors, untitled) {
+            state.book?.let { book ->
+                val coverWidth = pageWidthPx * 0.36f
+                val coverHeight = coverWidth * 212f / 150f
+                val titleWidth = (coverWidth - with(density) { 24.dp.toPx() }).toInt().coerceAtLeast(1)
+                val titleLayout = measurer.measure(
+                    text = AnnotatedString(book.title.trim().ifEmpty { untitled }),
+                    style = TextStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        color = colors.onPrimary,
+                    ),
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = true,
+                    maxLines = 4,
+                    constraints = Constraints(maxWidth = titleWidth),
+                )
+                TurnPageVisual.Cover(titleLayout, clothColor, coverWidth, coverHeight)
             }
         }
+        val endTitleText = stringResource(R.string.reader_end)
+        val endCaptionText = stringResource(R.string.reader_end_caption)
+        val endVisual = remember(endTitleText, endCaptionText, state.book?.title, contentWidthPx, colors, measurer) {
+            val titleLayout = measurer.measure(
+                AnnotatedString(endTitleText),
+                TextStyle(
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    lineHeight = 27.36.sp,
+                    letterSpacing = 0.7.sp,
+                    color = colors.ink,
+                ),
+            )
+            val bodyTextStyle = TextStyle(
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 14.sp,
+                lineHeight = 22.4.sp,
+                color = colors.muted,
+            )
+            val captionLayout = measurer.measure(
+                AnnotatedString(endCaptionText),
+                bodyTextStyle,
+                constraints = Constraints(maxWidth = contentWidthPx),
+            )
+            val bookTitle = state.book?.title?.takeIf { it.isNotBlank() }?.let { title ->
+                measurer.measure(
+                    AnnotatedString(title),
+                    bodyTextStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = true,
+                    maxLines = 2,
+                    constraints = Constraints(maxWidth = contentWidthPx),
+                )
+            }
+            TurnPageVisual.End(titleLayout, bookTitle, captionLayout)
+        }
 
-        fun goNext() {
+        fun previousVisual(): TurnPageVisual? = when {
+            chapter == null || layout == null || pageCount == 0 -> null
+            chapterOrdinal == firstOrdinal -> coverVisual
+            state.previousChapter != null && previousLayout != null && previousLayout.pages.isNotEmpty() ->
+                TurnPageVisual.Chapter(state.previousChapter, previousLayout, previousLayout.pages.lastIndex)
+            else -> null
+        }
+
+        fun nextVisual(): TurnPageVisual? = when {
+            chapter == null || layout == null || pageCount == 0 -> null
+            chapterOrdinal == lastOrdinal -> endVisual
+            state.nextChapter != null && nextLayout != null && nextLayout.pages.isNotEmpty() ->
+                TurnPageVisual.Chapter(state.nextChapter, nextLayout, 0)
+            else -> null
+        }
+
+        fun visualAt(index: Int): TurnPageVisual = when {
+            chapter == null || layout == null || pageCount == 0 -> TurnPageVisual.Blank
+            index <= 0 -> previousVisual() ?: TurnPageVisual.Blank
+            index >= pageCount + 1 -> nextVisual() ?: TurnPageVisual.Blank
+            else -> TurnPageVisual.Chapter(chapter, layout, index - 1)
+        }
+
+        // Images are decoded only outside active drags: the visible page, the
+        // pages a drag could reveal, and the paper beyond both chapter edges.
+        val requiredImages: Map<ReaderImageKey, String> = remember(
+            chapterReady,
+            confirmedVirtual,
+            chapter,
+            layout,
+            previousLayout,
+            nextLayout,
+            state.previousChapter,
+            state.nextChapter,
+            coverVisual,
+            endVisual,
+        ) {
+            val map = LinkedHashMap<ReaderImageKey, String>()
+            fun collect(visual: TurnPageVisual) {
+                if (visual !is TurnPageVisual.Chapter) return
+                val page = visual.layout.pages.getOrNull(visual.pageIndex) ?: return
+                if (page.kind != ReaderPageKind.IMAGE) return
+                val index = page.imageIndex ?: return
+                val hash = visual.chapter.images.getOrNull(index) ?: return
+                map[ReaderImageKey(visual.chapter.id, index)] = hash
+            }
+            if (chapterReady) {
+                collect(visualAt(confirmedVirtual))
+                collect(visualAt(confirmedVirtual - 1))
+                collect(visualAt(confirmedVirtual + 1))
+                collect(visualAt(0))
+                collect(visualAt(pageCount + 1))
+            }
+            map
+        }
+        val imageEdge = maxOf(contentWidthPx, contentHeightPx)
+        var images by remember { mutableStateOf<Map<ReaderImageKey, ImageBitmap?>>(emptyMap()) }
+        LaunchedEffect(requiredImages, store, imageEdge) {
+            var current = images.filterKeys { it in requiredImages }
+            for ((key, hash) in requiredImages) {
+                if (current.containsKey(key)) continue
+                val bitmap = try {
+                    store?.load(hash, imageEdge, false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                current = current + (key to bitmap?.asImageBitmap())
+                images = current
+            }
+            if (images != current) images = current
+        }
+
+        val missingTitle = stringResource(R.string.reader_image_missing)
+        val missingHint = stringResource(R.string.reader_image_missing_hint)
+        val imageLoadingText = stringResource(R.string.reader_image_loading)
+        val placeholderTitleLayout = remember(missingTitle, colors, measurer) {
+            measurer.measure(
+                AnnotatedString(missingTitle),
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 17.sp,
+                    lineHeight = 26.sp,
+                    color = colors.muted,
+                ),
+            )
+        }
+        val placeholderHintLayout = remember(missingHint, colors, measurer, contentWidthPx) {
+            measurer.measure(
+                AnnotatedString(missingHint),
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
+                    lineHeight = 22.sp,
+                    color = colors.muted,
+                ),
+                constraints = Constraints(maxWidth = contentWidthPx),
+            )
+        }
+        val hintGapPx = with(density) { 6.dp.toPx() }
+        val grainBitmap = ImageBitmap.imageResource(R.drawable.paper_grain)
+        val grainBrush: ShaderBrush? = remember(grainBitmap) {
+            ShaderBrush(ImageShader(grainBitmap, TileMode.Repeated, TileMode.Repeated))
+        }
+        val geometry = ReaderPageGeometry(
+            pageLeft = pageLeftPx,
+            pageTop = pageTopPx,
+            pageWidth = pageWidthPx,
+            pageHeight = pageHeightPx,
+            contentLeft = contentLeftPx,
+            contentTop = contentTopPx,
+            contentRight = contentRightPx,
+            contentBottom = contentBottomPx,
+            cornerRadius = pageCornerPx,
+        )
+        val drawSpec = remember(geometry, colors, placeholderTitleLayout, placeholderHintLayout, hintGapPx, grainBrush) {
+            ReaderPageDrawSpec(
+                geometry = geometry,
+                colors = colors,
+                placeholderTitle = placeholderTitleLayout,
+                placeholderHint = placeholderHintLayout,
+                hintGapPx = hintGapPx,
+                grainBrush = grainBrush,
+            )
+        }
+
+        val currentImagePage = pages.getOrNull(confirmedPageIndex)
+        val currentImageIndex = currentImagePage?.imageIndex
+        val imageDescription: String? = if (
+            chapterReady &&
+            currentImagePage?.kind == ReaderPageKind.IMAGE && currentImageIndex != null
+        ) {
+            val key = ReaderImageKey(chapter.id, currentImageIndex)
+            when {
+                images[key] != null -> stringResource(R.string.reader_image_page, currentImageIndex + 1)
+                images.containsKey(key) -> missingTitle + "，" + missingHint
+                else -> imageLoadingText
+            }
+        } else {
+            null
+        }
+        val pageSemantics = if (chapterReady) {
+            stringResource(R.string.reader_page_semantics, chapterNumber.coerceAtLeast(1), confirmedPageIndex + 1, pageCount)
+        } else {
+            ""
+        }
+
+        fun requestTurn(direction: TurnDirection) {
             when (state.place) {
                 ReaderPlace.COVER -> {
-                    if (!state.loading && !state.missing && !state.error) onEnterBook()
-                }
-                ReaderPlace.END -> Unit
-                ReaderPlace.CHAPTER -> {
-                    if (!chapterReady || chapter == null) return
-                    if (safePageIndex + 1 < pages.size) {
-                        onPageSettled(pages[safePageIndex + 1].anchor)
-                        pageIndex = safePageIndex + 1
-                    } else {
-                        onNextChapter(chapter.ordinal)
+                    if (direction == TurnDirection.NEXT && !state.loading && !state.missing && !state.error) {
+                        onEnterBook()
                     }
+                }
+                ReaderPlace.END -> {
+                    if (direction == TurnDirection.PREVIOUS) onPrevFromEnd()
+                }
+                ReaderPlace.CHAPTER -> {
+                    if (!chapterReady) return
+                    val current = playback.state
+                    if (current.settling || current.direction != null) return
+                    playback.tapTurn(direction, reducedMotion, 1f, scope)
                 }
             }
         }
 
-        LaunchedEffect(state.place, chapter?.id, layout, state.preferLastPage) {
-            if (state.place == ReaderPlace.CHAPTER && state.preferLastPage && chapter != null && layout != null) {
+        DisposableEffect(lifecycleOwner, playback, gestureTracker) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> reducedMotion = readAnimatorScale(context) == 0f
+                    Lifecycle.Event.ON_STOP -> {
+                        gestureTracker.cancel { playback.cancelGesture() }
+                        playback.cancelAnimation()
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                gestureTracker.cancel { playback.cancelGesture() }
+                playback.cancelAnimation()
+            }
+        }
+
+        // A commit is detected only when an animation settles; the initial
+        // page or a bounce back to the same page never writes PROGRESS.
+        LaunchedEffect(playback, chapter?.id, layout, chapterReady) {
+            if (!chapterReady) return@LaunchedEffect
+            var lastConfirmed = playback.state.page
+            snapshotFlow { playback.state }.collect { turn ->
+                if (turn.direction != null || turn.settling) return@collect
+                if (turn.page == lastConfirmed) return@collect
+                lastConfirmed = turn.page
+                when {
+                    turn.page <= 0 -> onPrevChapter(chapter.ordinal)
+                    turn.page >= pageCount + 1 -> onNextChapter(chapter.ordinal)
+                    else -> pages.getOrNull(turn.page - 1)?.let { onPageSettled(it.anchor) }
+                }
+            }
+        }
+
+        LaunchedEffect(state.place, chapter?.id, layout, chapterReady, state.preferLastPage) {
+            if (state.place == ReaderPlace.CHAPTER && state.preferLastPage && chapterReady) {
                 onLastPageSettled(layout.pages.last().anchor)
             }
         }
 
         Canvas(Modifier.fillMaxSize()) {
-            drawRoundRect(
-                color = colors.paper,
-                topLeft = Offset(pageLeftPx, pageTopPx),
-                size = Size(pageWidthPx, pageHeightPx),
-                cornerRadius = CornerRadius(pageCornerPx, pageCornerPx),
-            )
+            val turn = playback.state
+            if (chapterReady) {
+                val viewDirection = turn.direction
+                val targetVisual = viewDirection?.let { direction ->
+                    val targetIndex = (turn.page + direction.step).coerceIn(0, pageCount + 1)
+                    visualAt(targetIndex)
+                }
+                drawReaderTurnScene(
+                    current = visualAt(turn.page),
+                    target = targetVisual,
+                    direction = viewDirection,
+                    progress = turn.progress,
+                    mode = turnMode,
+                    images = images,
+                    spec = drawSpec,
+                )
+            } else {
+                drawPaper(drawSpec)
+            }
         }
 
-        if (chapter != null && layout != null && state.place == ReaderPlace.CHAPTER) {
-            ReaderChapterPage(
-                chapter = chapter,
-                layout = layout,
-                pageIndex = safePageIndex,
-                contentLeft = contentLeftPx,
-                contentTop = contentTopPx,
-                contentRight = contentRightPx,
-                contentBottom = contentBottomPx,
-                cornerRadius = pageCornerPx,
-                colors = colors,
-                measurer = measurer,
-                store = store,
-                imageEdge = maxOf(contentWidthPx, contentHeightPx),
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        Box(
-            Modifier.fillMaxSize().pointerInput(
-                state.place,
-                state.navigationId,
-                state.chapterLoading,
-                state.chapterError,
-                safePageIndex,
-                layout,
-                chapter?.id,
-            ) {
-                detectTapGestures { position ->
-                    val width = size.width.toFloat()
-                    if (state.place == ReaderPlace.CHAPTER) {
-                        if (!chapterReady || chapter == null || layout == null) {
-                            toolbarVisible = !toolbarVisible
-                            return@detectTapGestures
+        if (chapterReady) {
+            Box(
+                Modifier.fillMaxSize()
+                    .semantics { contentDescription = imageDescription ?: pageSemantics }
+                    .pointerInteropFilter { event ->
+                        val atBoundary: (TurnDirection) -> Boolean = { direction -> playback.atBoundary(direction) }
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                gestureTracker.onDown(event.x, event.y)
+                                true
+                            }
+                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                gestureTracker.cancel { playback.cancelGesture() }
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE -> gestureTracker.onMove(
+                                x = event.x,
+                                y = event.y,
+                                eventTimeMs = event.eventTime,
+                                pointerCount = event.pointerCount,
+                                widthPx = readerWidthPx,
+                                atBoundary = atBoundary,
+                                onBegin = { playback.beginDrag(it) },
+                                onUpdate = { playback.updateDrag(it) },
+                                onCancel = { playback.cancelGesture() },
+                            )
+                            MotionEvent.ACTION_UP -> {
+                                lastTap[0] = event.x
+                                lastTap[1] = event.y
+                                gestureTracker.onUp(
+                                    x = event.x,
+                                    y = event.y,
+                                    eventTimeMs = event.eventTime,
+                                    pointerCount = event.pointerCount,
+                                    widthPx = readerWidthPx,
+                                    density = density.density,
+                                    atBoundary = atBoundary,
+                                    onRelease = { outcome, velocityDpPerSec ->
+                                        val tempo = if (velocityDpPerSec >= TurnRules.FLING_VELOCITY_DP_PER_SEC) {
+                                            TurnRules.LIGHT_TEMPO
+                                        } else {
+                                            1f
+                                        }
+                                        playback.releaseDrag(outcome, reducedMotion, tempo, scope)
+                                    },
+                                    onTap = { zone ->
+                                        val pageIndex = (playback.state.page - 1).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                                        val titleHit = pageIndex == 0 && layout.titleOverflow &&
+                                            lastTap[0] - contentLeftPx in layout.titleBounds.left..layout.titleBounds.right &&
+                                            lastTap[1] - contentTopPx in layout.titleBounds.top..layout.titleBounds.bottom
+                                        when {
+                                            titleHit -> expandedTitle = layout.titleText
+                                            zone == TapZone.MIDDLE -> toolbarVisible = !toolbarVisible
+                                            zone == TapZone.LEFT -> requestTurn(TurnDirection.PREVIOUS)
+                                            else -> requestTurn(TurnDirection.NEXT)
+                                        }
+                                    },
+                                    onCancel = { playback.cancelGesture() },
+                                )
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                gestureTracker.cancel { playback.cancelGesture() }
+                                true
+                            }
+                            MotionEvent.ACTION_POINTER_UP -> {
+                                gestureTracker.cancel { playback.cancelGesture() }
+                                true
+                            }
+                            else -> false
                         }
-                        if (safePageIndex == 0 && layout.titleOverflow) {
-                            val x = position.x - contentLeftPx
-                            val y = position.y - contentTopPx
-                            if (x in layout.titleBounds.left..layout.titleBounds.right &&
-                                y in layout.titleBounds.top..layout.titleBounds.bottom
-                            ) {
-                                expandedTitle = layout.titleText
-                                return@detectTapGestures
+                    },
+            )
+        } else {
+            Box(
+                Modifier.fillMaxSize().pointerInput(
+                    state.place,
+                    state.navigationId,
+                    state.loading,
+                    state.missing,
+                    state.error,
+                    state.chapterLoading,
+                    state.chapterError,
+                    chapter?.id,
+                ) {
+                    detectTapGestures { position ->
+                        val width = size.width.toFloat()
+                        when (state.place) {
+                            ReaderPlace.CHAPTER -> toolbarVisible = !toolbarVisible
+                            ReaderPlace.COVER -> when {
+                                !state.loading && !state.missing && !state.error && position.x > width * 0.7f ->
+                                    onEnterBook()
+                                position.x >= width * 0.3f -> toolbarVisible = !toolbarVisible
+                            }
+                            ReaderPlace.END -> when {
+                                position.x < width * 0.3f -> onPrevFromEnd()
+                                position.x >= width * 0.3f && position.x <= width * 0.7f ->
+                                    toolbarVisible = !toolbarVisible
                             }
                         }
-                        when {
-                            position.x < width * 0.3f -> goPrev()
-                            position.x > width * 0.7f -> goNext()
-                            else -> toolbarVisible = !toolbarVisible
-                        }
-                    } else if (state.place == ReaderPlace.COVER) {
-                        when {
-                            !state.loading && !state.missing && !state.error && position.x > width * 0.7f -> onEnterBook()
-                            position.x >= width * 0.3f -> toolbarVisible = !toolbarVisible
-                        }
-                    } else {
-                        when {
-                            position.x < width * 0.3f -> onPrevFromEnd()
-                            position.x >= width * 0.3f && position.x <= width * 0.7f ->
-                                toolbarVisible = !toolbarVisible
-                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         when {
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -439,15 +747,14 @@ internal fun ReaderScreen(
             )
         }
 
-        val chapterNumber = state.chapters.indexOfFirst { it.ordinal == chapter?.ordinal } + 1
         val progressText = when {
             state.place == ReaderPlace.CHAPTER && chapter != null && layout != null ->
                 stringResource(
                     R.string.reader_progress,
                     chapterNumber.coerceAtLeast(1),
                     state.chapters.size,
-                    safePageIndex + 1,
-                    pages.size,
+                    confirmedPageIndex + 1,
+                    pageCount,
                 )
             state.place == ReaderPlace.COVER -> stringResource(R.string.reader_cover_label)
             state.place == ReaderPlace.END -> stringResource(R.string.reader_end)
@@ -462,8 +769,8 @@ internal fun ReaderScreen(
             progressText = progressText,
             canPrev = canPrev,
             canNext = canNext,
-            onPrev = { goPrev() },
-            onNext = { goNext() },
+            onPrev = { requestTurn(TurnDirection.PREVIOUS) },
+            onNext = { requestTurn(TurnDirection.NEXT) },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
@@ -510,158 +817,12 @@ internal fun ReaderScreen(
     }
 }
 
-@Composable
-private fun ReaderChapterPage(
-    chapter: ReadingChapter,
-    layout: ReaderChapterLayout,
-    pageIndex: Int,
-    contentLeft: Float,
-    contentTop: Float,
-    contentRight: Float,
-    contentBottom: Float,
-    cornerRadius: Float,
-    colors: DiaryColors,
-    measurer: TextMeasurer,
-    store: AssetStore?,
-    imageEdge: Int,
-    modifier: Modifier = Modifier,
-) {
-    val page = layout.pages.getOrNull(pageIndex) ?: return
-    var images by remember(chapter.id) { mutableStateOf<Map<Int, Bitmap?>>(emptyMap()) }
-    LaunchedEffect(chapter.id, store, imageEdge) {
-        val loaded = LinkedHashMap<Int, Bitmap?>()
-        chapter.images.forEachIndexed { index, hash ->
-            val bitmap = try {
-                store?.load(hash, imageEdge, false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            loaded[index] = bitmap
-            images = LinkedHashMap(loaded)
-        }
-    }
-    val missingTitle = stringResource(R.string.reader_image_missing)
-    val missingHint = stringResource(R.string.reader_image_missing_hint)
-    val placeholderTitleStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontSize = 17.sp,
-        lineHeight = 26.sp,
-        color = colors.muted,
-    )
-    val placeholderHintStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontSize = 14.sp,
-        lineHeight = 22.sp,
-        color = colors.muted,
-    )
-    val contentWidth = (contentRight - contentLeft).coerceAtLeast(1f).toInt()
-    val placeholderTitleLayout = remember(missingTitle, colors, measurer) {
-        measurer.measure(AnnotatedString(missingTitle), placeholderTitleStyle)
-    }
-    val placeholderHintLayout = remember(missingHint, colors, measurer, contentWidth) {
-        measurer.measure(
-            AnnotatedString(missingHint),
-            placeholderHintStyle,
-            constraints = Constraints(maxWidth = contentWidth),
-        )
-    }
-    val hintGapPx = with(LocalDensity.current) { 6.dp.toPx() }
-    val imageDescription: String? = when {
-        page.kind != ReaderPageKind.IMAGE || page.imageIndex == null -> null
-        images[page.imageIndex] != null -> stringResource(R.string.reader_image_page, page.imageIndex + 1)
-        images.containsKey(page.imageIndex) -> missingTitle + "，" + missingHint
-        else -> stringResource(R.string.reader_image_loading)
-    }
+private const val MAX_CHAPTER_LAYOUTS = 3
 
-    Canvas(
-        if (imageDescription != null) {
-            modifier.semantics { contentDescription = imageDescription }
-        } else {
-            modifier
-        },
-    ) {
-        when (page.kind) {
-            ReaderPageKind.IMAGE -> {
-                val index = page.imageIndex ?: return@Canvas
-                val contentW = (contentRight - contentLeft).coerceAtLeast(1f)
-                val contentH = (contentBottom - contentTop).coerceAtLeast(1f)
-                val panelLeft = contentLeft + contentW * 0.08f
-                val panelTop = contentTop + contentH * 0.2f
-                val panelWidth = contentW * 0.84f
-                val panelHeight = contentH * 0.6f
-                val bitmap = images[index]
-                if (bitmap != null) {
-                    val scale = minOf(contentW / bitmap.width, contentH / bitmap.height)
-                    val dstW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
-                    val dstH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
-                    val left = contentLeft + (contentW - dstW) / 2f
-                    val top = contentTop + (contentH - dstH) / 2f
-                    drawImage(
-                        image = bitmap.asImageBitmap(),
-                        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-                        dstSize = IntSize(dstW, dstH),
-                    )
-                } else {
-                    drawRoundRect(
-                        color = colors.panel,
-                        topLeft = Offset(panelLeft, panelTop),
-                        size = Size(panelWidth, panelHeight),
-                        cornerRadius = CornerRadius(cornerRadius, cornerRadius),
-                    )
-                    if (images.containsKey(index)) {
-                        val centerY = panelTop + panelHeight / 2f
-                        val titleX = panelLeft + (panelWidth - placeholderTitleLayout.size.width) / 2f
-                        drawText(
-                            placeholderTitleLayout,
-                            topLeft = Offset(titleX, centerY - placeholderTitleLayout.size.height),
-                        )
-                        val hintX = panelLeft + (panelWidth - placeholderHintLayout.size.width) / 2f
-                        drawText(
-                            placeholderHintLayout,
-                            topLeft = Offset(hintX, centerY + hintGapPx),
-                        )
-                    }
-                }
-            }
-            ReaderPageKind.TITLE, ReaderPageKind.TEXT -> {
-                if (page.kind == ReaderPageKind.TITLE) {
-                    drawText(layout.dateLayout, topLeft = Offset(contentLeft, contentTop))
-                    drawText(
-                        layout.titleLayout,
-                        topLeft = Offset(
-                            contentLeft,
-                            contentTop + layout.dateLayout.size.height + layout.dateTitleGapPx,
-                        ),
-                    )
-                }
-                var y = if (page.kind == ReaderPageKind.TITLE) {
-                    contentTop + layout.titleBlockHeightPx
-                } else {
-                    contentTop
-                }
-                clipRect(left = contentLeft, top = contentTop, right = contentRight, bottom = contentBottom) {
-                    for (slice in page.slices) {
-                        val line = layout.lines[slice.logicalLine]
-                        val textLayout = line.layout
-                        if (textLayout != null) {
-                            drawText(
-                                textLayout,
-                                topLeft = Offset(
-                                    contentLeft,
-                                    y - textLayout.getLineTop(slice.startVisualLine),
-                                ),
-                            )
-                        }
-                        y += (slice.startVisualLine until (slice.startVisualLine + slice.lineCount))
-                            .sumOf { line.heights[it] }.toFloat()
-                    }
-                }
-            }
-        }
-    }
-}
+private fun readAnimatorScale(context: Context): Float =
+    runCatching {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    }.getOrDefault(1f)
 
 @Composable
 private fun ReaderCoverPage(

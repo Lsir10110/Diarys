@@ -329,6 +329,7 @@
     <string name="trash_plan_changed">内容已变化，请重新确认要删除的日记。</string>
     <string name="book_images_missing">有日记的图片缺失，无法生成书籍</string>
     <string name="reader_toc">目录</string>
+    <string name="reader_page_semantics">第 %1$d 篇，第 %2$d/%3$d 页</string>
     <string name="reader_toc_current">当前</string>
     <string name="reader_cover_start">开始阅读</string>
     <string name="reader_cover_continue">继续阅读</string>
