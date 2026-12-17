@@ -139,15 +139,17 @@ internal data class DocumentImageV1(
     @SerialName("document_id") val documentId: String,
     val position: Int,
     val sha256: String,
+    val offset16: Int? = null,
+    val caption: String = "",
 ) : RecordV1 {
     override val table get() = Table.IMAGE
     override fun fields() = Json.encodeToJsonElement(this).jsonObject
     override suspend fun insert(db: DiaryDb) = db.documentImageDao().insert(
-        DocumentImageEntity(documentId, position, sha256),
+        DocumentImageEntity(documentId, position, sha256, offset16, caption),
     )
 }
 
-internal fun DocumentImageEntity.toRecord() = DocumentImageV1(documentId, position, sha256)
+internal fun DocumentImageEntity.toRecord() = DocumentImageV1(documentId, position, sha256, offset16, caption)
 
 @Serializable
 internal data class AnchorV1(

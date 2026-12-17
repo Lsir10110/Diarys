@@ -278,7 +278,12 @@ private fun DrawScope.drawChapterPage(
         ReaderPageKind.IMAGE -> {
             val index = page.imageIndex ?: return
             val contentW = (g.contentRight - g.contentLeft).coerceAtLeast(1f)
-            val contentH = (g.contentBottom - g.contentTop).coerceAtLeast(1f)
+            val caption = visual.layout.captions.getOrNull(index)
+            val contentH = (g.contentBottom - g.contentTop - (caption?.size?.height ?: 0)).coerceAtLeast(1f)
+            if (caption != null) {
+                drawText(caption, topLeft = Offset(g.contentLeft + (contentW - caption.size.width) / 2f,
+                    g.contentTop + contentH))
+            }
             val panelLeft = g.contentLeft + contentW * 0.08f
             val panelTop = g.contentTop + contentH * 0.2f
             val panelWidth = contentW * 0.84f

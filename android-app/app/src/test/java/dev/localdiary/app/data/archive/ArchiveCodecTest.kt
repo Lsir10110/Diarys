@@ -20,6 +20,16 @@ class ArchiveCodecTest {
         } catch (_: ArchiveRejected) { }
     }
 
+    @Test fun imageLayoutIsVersionedAndStrict() {
+        val row = DocumentImageV1(id, 0, "a".repeat(64), 3, "海岸")
+        val encoded = ArchiveJson.encode(row).utf8()
+        assertEquals(row, ArchiveJson.record(encoded, 2))
+        val legacy = encoded.substringBefore(",\"offset16\"") + "}}"
+        assertEquals(row.copy(offset16 = null, caption = ""), ArchiveJson.record(legacy, 1))
+        rejects { ArchiveJson.record(encoded, 1) }
+        rejects { ArchiveJson.record(legacy, 2) }
+    }
+
     @Test fun strictRecordTypesAndDuplicateKeys() {
         assertEquals(entry, ArchiveJson.record(json))
         val changes = listOf(
@@ -59,7 +69,7 @@ class ArchiveCodecTest {
             encoded.replace("\"asset\":0", "\"asset\":50001"),
             encoded.replace("\"exported_ms\":123", "\"exported_ms\":\"123\""),
             encoded.replace("\"records_bytes\":0", "\"records_bytes\":268435457"),
-            encoded.replace("\"version\":1", "\"version\":2"),
+            encoded.replace("\"version\":2", "\"version\":3"),
             encoded.replace(empty.recordsSha256, "BAD"),
         )) {
             assertNotEquals(encoded, bad)

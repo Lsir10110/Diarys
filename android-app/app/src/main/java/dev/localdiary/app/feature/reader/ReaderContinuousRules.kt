@@ -13,7 +13,7 @@ data class ContinuousLine(
 /**
  * Pure metrics of a chapter laid out as one vertical scroll (docs/05-reader.md
  * "连续滚动阅读" / screen-reader continuous mode). Order matches pagination:
- * date + title block, every visual body line, then images one block each.
+ * date and title, followed by text and image blocks in document order.
  */
 data class ReaderContinuousMetrics(
     val ordinal: Int,
@@ -22,6 +22,7 @@ data class ReaderContinuousMetrics(
     val lines: List<ContinuousLine>,
     val imageCount: Int,
     val imageBlockHeightPx: Int,
+    val imageBeforeLine: List<Int> = emptyList(),
 )
 
 object ReaderContinuousRules {
@@ -49,6 +50,7 @@ object ReaderContinuousRules {
         titleBlockHeightPx = layout.titleBlockHeightPx.coerceAtLeast(0) + topPaddingPx.coerceAtLeast(0),
         lines = layout.lines.map { line -> ContinuousLine(line.starts, line.heights) },
         imageCount = chapter.images.size.coerceAtLeast(0),
+        imageBeforeLine = chapter.flow().imageBeforeLine,
         imageBlockHeightPx = imageBlockHeightPx.coerceAtLeast(1),
     )
 
@@ -59,47 +61,42 @@ object ReaderContinuousRules {
         metrics.titleBlockHeightPx + bodyHeightPx(metrics) +
             metrics.imageCount * metrics.imageBlockHeightPx
 
-    /** First visible content coordinate for a scroll offset. */
-    fun anchorAt(metrics: ReaderContinuousMetrics, scrollY: Int): BookProgress {
-        val y = scrollY.coerceAtLeast(0)
-        if (y < metrics.titleBlockHeightPx) return BookProgress(metrics.ordinal, 0, 0)
-        var position = metrics.titleBlockHeightPx
-        for (line in metrics.lines) {
+    private inline fun visit(metrics: ReaderContinuousMetrics, block: (Int, Int, Int, Int) -> Unit) {
+        var y = metrics.titleBlockHeightPx
+        var image = 0
+        for (i in 0..metrics.lines.size) {
+            while (image < metrics.imageCount && (metrics.imageBeforeLine.getOrNull(image) ?: metrics.lines.size) == i) {
+                block(y, metrics.imageBlockHeightPx, ++image, 0)
+                y += metrics.imageBlockHeightPx
+            }
+            val line = metrics.lines.getOrNull(i) ?: break
             for (visual in line.heights.indices) {
                 val height = line.heights[visual].coerceAtLeast(1)
-                if (y < position + height) {
-                    return BookProgress(metrics.ordinal, 0, line.starts[visual])
-                }
-                position += height
+                block(y, height, 0, line.starts[visual])
+                y += height
             }
         }
-        if (metrics.imageCount > 0) {
-            val relative = (y - position).coerceAtLeast(0)
-            val index = (relative / metrics.imageBlockHeightPx).coerceIn(0, metrics.imageCount - 1)
-            return BookProgress(metrics.ordinal, index + 1, 0)
-        }
-        return BookProgress(metrics.ordinal, 0, metrics.bodyLength)
     }
 
-    /** Scroll offset that brings the visual line containing [anchor] to the top. */
+    fun anchorAt(metrics: ReaderContinuousMetrics, scrollY: Int): BookProgress {
+        if (scrollY < metrics.titleBlockHeightPx) return BookProgress(metrics.ordinal, 0, 0)
+        var last = 0
+        visit(metrics) { y, height, block, offset ->
+            if (scrollY < y + height) return BookProgress(metrics.ordinal, block, offset)
+            last = block
+        }
+        return BookProgress(metrics.ordinal, last, if (last == 0) metrics.bodyLength else 0)
+    }
+
     fun scrollYForAnchor(metrics: ReaderContinuousMetrics, anchor: BookProgress?): Int {
         if (anchor == null || anchor.ordinal != metrics.ordinal) return 0
-        if (anchor.block > 0) {
-            if (metrics.imageCount == 0) return 0
-            val index = (anchor.block - 1).coerceIn(0, metrics.imageCount - 1)
-            return metrics.titleBlockHeightPx + bodyHeightPx(metrics) +
-                index * metrics.imageBlockHeightPx
+        if (anchor.block == 0 && anchor.offset16 <= 0) return 0
+        var resolved = 0
+        visit(metrics) { y, _, block, offset ->
+            if (anchor.block > 0) {
+                if (block > 0 && block == anchor.block.coerceAtMost(metrics.imageCount)) return y
+            } else if (block == 0 && offset <= anchor.offset16) resolved = y
         }
-        val offset = anchor.offset16.coerceIn(0, metrics.bodyLength)
-        if (offset == 0) return 0
-        var position = metrics.titleBlockHeightPx
-        var resolved = -1
-        for (line in metrics.lines) {
-            for (visual in line.heights.indices) {
-                if (line.starts[visual] <= offset) resolved = position
-                position += line.heights[visual].coerceAtLeast(1)
-            }
-        }
-        return if (resolved >= 0) resolved else 0
+        return resolved
     }
 }

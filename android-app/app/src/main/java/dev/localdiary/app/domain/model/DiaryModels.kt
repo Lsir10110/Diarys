@@ -17,6 +17,7 @@ data class Entry(
     val updatedMs: Long,
     val revision: Long,
     val images: List<String> = emptyList(),
+    val placements: List<ImagePlacement> = emptyList(),
     val tags: List<String> = emptyList(),
 )
 

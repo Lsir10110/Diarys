@@ -49,3 +49,10 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
     }
 }
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE document_image ADD COLUMN offset16 INTEGER")
+        db.execSQL("ALTER TABLE document_image ADD COLUMN caption TEXT NOT NULL DEFAULT ''")
+    }
+}

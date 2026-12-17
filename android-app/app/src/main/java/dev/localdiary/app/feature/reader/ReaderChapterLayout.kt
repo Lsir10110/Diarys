@@ -29,6 +29,7 @@ data class ReaderChapterLayout(
     val titleBounds: Rect,
     val lines: List<MeasuredLogicalLine>,
     val pages: List<ReaderPage>,
+    val captions: List<TextLayoutResult?> = emptyList(),
 )
 
 /** Measures one chapter with the real TextMeasurer and paginates its visual lines. */
@@ -72,7 +73,8 @@ fun buildChapterLayout(
         right = titleLayout.size.width.toFloat(),
         bottom = (titleTop + titleLayout.size.height).toFloat(),
     )
-    val lines = splitLogicalLines(chapter.body).map { (start, end) ->
+    val flow = chapter.flow()
+    val lines = flow.ranges.map { (start, end) ->
         if (start == end) {
             MeasuredLogicalLine(
                 layout = null,
@@ -99,6 +101,7 @@ fun buildChapterLayout(
         titleBlockHeightPx = titleBlockHeight,
         contentHeightPx = contentHeightPx,
         imageCount = chapter.images.size,
+        imageBeforeLine = flow.imageBeforeLine,
         ordinal = chapter.ordinal,
         lines = lines.map { LogicalLineMetrics(starts = it.starts, heights = it.heights) },
     )
@@ -112,6 +115,12 @@ fun buildChapterLayout(
         titleBounds = titleBounds,
         lines = lines,
         pages = pages,
+        captions = chapter.placements.map { placement ->
+            placement.caption.takeIf { it.isNotEmpty() }?.let {
+                measurer.measure(AnnotatedString(it), style = dateStyle, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = width))
+            }
+        },
     )
 }
 
@@ -136,6 +145,23 @@ class ChapterLayoutCache(private val maxEntries: Int = 3) {
         entries[chapterId] ?: build().also { entries[chapterId] = it }
 
     fun clear() = entries.clear()
+}
+
+internal data class ChapterFlow(val ranges: List<Pair<Int, Int>>, val imageBeforeLine: List<Int>)
+
+internal fun ReadingChapter.flow(): ChapterFlow {
+    val ranges = mutableListOf<Pair<Int, Int>>()
+    var start = 0
+    fun appendText(end: Int) {
+        for ((a, b) in splitLogicalLines(body.substring(start, end))) ranges.add(start + a to start + b)
+        start = end
+    }
+    val positions = images.indices.map {
+        appendText(placements.getOrNull(it)?.offset(body) ?: body.length)
+        ranges.size
+    }
+    appendText(body.length)
+    return ChapterFlow(ranges, positions)
 }
 
 /** Splits the body into logical lines, keeping each line's UTF-16 offsets. */

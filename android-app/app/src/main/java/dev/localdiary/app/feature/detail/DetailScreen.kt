@@ -417,17 +417,19 @@ internal fun EntryBody(entry: Entry, modifier: Modifier = Modifier) {
             Text(entry.tags.joinToString("   ") { "#$it" }, style = InkType.chip, color = colors.primary)
         }
         Spacer(Modifier.height(22.dp))
-        if (entry.body.isNotEmpty()) {
-            Text(
-                text = entry.body,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 17.sp,
-                    lineHeight = 34.sp,
-                ),
-                color = colors.ink,
-            )
-        }
-        DiaryPhotos(entry.images)
+        DiaryPhotos(entry.images, caption = { entry.placements.getOrNull(it)?.caption.orEmpty() },
+            textBlock = { index ->
+                val start = if (index == 0) 0 else entry.placements.getOrNull(index - 1)?.offset(entry.body) ?: entry.body.length
+                val end = entry.placements.getOrNull(index)?.offset(entry.body) ?: entry.body.length
+                if (end > start) {
+                    Text(
+                        text = entry.body.substring(start, end),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 34.sp),
+                        color = colors.ink,
+                    )
+                }
+            },
+        )
         if (!entry.favorite && entry.mood == null && entry.place == null) {
             Spacer(Modifier.height(24.dp))
         }

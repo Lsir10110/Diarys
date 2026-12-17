@@ -88,6 +88,32 @@ class EditorAndTimelineTest {
         assertEquals(2L, vm.state.value.expectedRevision)
     }
 
+    @Test fun inlinePhotosPreserveTextCaptionAndPositionThroughEdits() = editor { vm ->
+        edit(vm, "早🌊晚")
+        vm.bodyState.edit { selection = androidx.compose.ui.text.TextRange(3) }
+        vm.requestPicker()
+        advanceUntilIdle()
+        vm.pickerLaunched()
+        vm.addImages((1..2).map { ImageSource { byteArrayOf(it.toByte()).inputStream() } })
+        advanceUntilIdle()
+        assertEquals(listOf("早🌊", "", "晚"), vm.blocks.fields.map { it.text.toString() })
+        assertEquals(listOf(3, 3), repo.snapshots.last().placements.map { it.offset16 })
+        vm.blocks.fields[1].setTextAndPlaceCursorAtEnd("中午")
+        Snapshot.sendApplyNotifications()
+        advanceUntilIdle()
+        assertEquals("早🌊中午晚", repo.snapshots.last().body)
+        assertEquals(listOf(3, 5), repo.snapshots.last().placements.map { it.offset16 })
+        vm.changeCaption(0, "海边")
+        advanceUntilIdle()
+        vm.moveImage(0, 1)
+        advanceUntilIdle()
+        assertEquals(ImagePlacement(5, "海边"), repo.snapshots.last().placements.last())
+        vm.removeImage(0)
+        advanceUntilIdle()
+        assertEquals(listOf("早🌊中午", "晚"), vm.blocks.fields.map { it.text.toString() })
+        assertEquals(listOf(ImagePlacement(5, "海边")), repo.snapshots.last().placements)
+    }
+
     @Test fun failedSelectionBlocksCompletionAndSkipContinuesInOrder() = editor { vm ->
         val sources = (1..3).map { ImageSource { byteArrayOf(it.toByte()).inputStream() } }
         repo.reject = 2
@@ -288,12 +314,13 @@ class EditorAndTimelineTest {
         }
 
         override suspend fun attachImage(
-            draftId: String, expectedRevision: Long, snapshot: DraftSnapshot, source: ImageSource,
+            draftId: String, expectedRevision: Long, snapshot: DraftSnapshot,
+            target: dev.localdiary.app.domain.model.ImageInsertion?, source: ImageSource,
         ): ImageAttachResult {
             val hash = source.open().use { it.read() }.toString().padStart(64, '0')
             if (hash.toInt() == reject) return ImageAttachResult.Rejected(ImageIssue.READ_FAILED)
             if (hash in snapshot.images) return ImageAttachResult.Rejected(ImageIssue.DUPLICATE)
-            val result = flushDraft(draftId, expectedRevision, snapshot.copy(images = snapshot.images + hash))
+            val result = flushDraft(draftId, expectedRevision, snapshot.withImage(hash, target))
             return if (result is DraftSaveResult.Success) ImageAttachResult.Added(hash, result)
             else ImageAttachResult.SaveFailed(result)
         }

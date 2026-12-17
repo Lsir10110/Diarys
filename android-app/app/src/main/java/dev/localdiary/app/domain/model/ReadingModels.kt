@@ -11,6 +11,7 @@ data class ReadingChapter(
     val diaryDate: LocalDate,
     val minute: Int,
     val images: List<String>,
+    val placements: List<ImagePlacement> = emptyList(),
 )
 
 sealed interface ProgressSaveResult {

@@ -31,7 +31,7 @@ internal data class ManifestV1(
     @SerialName("records_sha256") val recordsSha256: String,
 ) {
     fun validate() {
-        verify(format == "local-diary" && version == 1)
+        verify(format == "local-diary" && version in 1..2)
         verify(DraftRules.digest.matches(recordsSha256))
         verify(counts.keys == Table.entries.map { it.wireName }.toSet())
         verify(counts.values.all { it >= 0 })
@@ -54,7 +54,7 @@ internal fun ByteArray.utf8(): String = try {
 internal fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 
 /** A single pass over raw bytes, including every final LF. Caller owns both streams. */
-internal class RecordStream(private val exportedMs: Long) {
+internal class RecordStream(private val exportedMs: Long, private val version: Int = 2) {
     private val digest = MessageDigest.getInstance("SHA-256")
     private val counts = Table.entries.associate { it.wireName to 0 }.toMutableMap()
     private var bytes = 0L
@@ -76,13 +76,13 @@ internal class RecordStream(private val exportedMs: Long) {
 
     suspend fun write(record: RecordV1, output: OutputStream) {
         currentCoroutineContext().ensureActive()
-        val line = ArchiveJson.encode(record)
+        val line = ArchiveJson.encode(record, version)
         accept(record, line)
         output.write(line)
         output.write(10)
     }
 
-    fun finish() = ManifestV1("local-diary", 1, exportedMs, counts.toMap(), bytes, digest.hex())
+    fun finish() = ManifestV1("local-diary", version, exportedMs, counts.toMap(), bytes, digest.hex())
 
     suspend fun read(input: InputStream, expected: ManifestV1, insert: suspend (RecordV1) -> Unit) {
         expected.validate()
@@ -101,7 +101,7 @@ internal class RecordStream(private val exportedMs: Long) {
                 verify(line.size() < ArchiveLimits.LINE, ArchiveIssue.LIMIT)
                 verify(line.size() > 0)
                 val raw = line.toByteArray()
-                val record = ArchiveJson.record(raw.utf8())
+                val record = ArchiveJson.record(raw.utf8(), expected.version)
                 accept(record, raw)
                 insert(record)
                 line.reset()

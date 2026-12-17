@@ -367,4 +367,5 @@
     <string name="reader_progress_continuous">第 %1$d/%2$d 篇 · 连续阅读</string>
     <string name="reader_prev_chapter">上一章</string>
     <string name="reader_next_chapter">下一章</string>
+    <string name="photo_caption">添加图片说明</string>
 </resources>

@@ -172,6 +172,27 @@ class ArchiveValidatorTest {
         rejects(changed)
     }
 
+    @Test fun inlinePhotoSurvivesValidatedBackupAndRestore() = runBlocking {
+        val target = File(root, "inline.zip")
+        validator.withStaged(valid) { _, db, dir ->
+            db.openHelper.writableDatabase.execSQL("UPDATE document_image SET offset16=0, caption='海岸'")
+            val manifest = ArchiveWriter(context).writeLocked(db, original.exportedMs,
+                { File(dir, it) }, target::outputStream)
+            assertEquals(2, manifest.version)
+        }
+        validator.withStaged(target) { summary, staged, _ ->
+            val restored = Room.inMemoryDatabaseBuilder(context, DiaryDb::class.java).build()
+            try {
+                ArchiveRecords.copyToEmptyLocked(staged, restored, summary.manifest)
+                val images = restored.archiveDao().images("", -1)
+                assertEquals(2, images.size)
+                assertTrue(images.all { it.offset16 == 0 && it.caption == "海岸" })
+            } finally {
+                restored.close()
+            }
+        }
+    }
+
     @Test fun realWriterReopensAndDetectsChangedBytes() = runBlocking {
         val target = File(root, "roundtrip.zip")
         val writer = ArchiveWriter(context)

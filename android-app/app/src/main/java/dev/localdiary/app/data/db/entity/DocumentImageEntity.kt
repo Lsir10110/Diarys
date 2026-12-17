@@ -34,4 +34,7 @@ data class DocumentImageEntity(
     val position: Int,
     @ColumnInfo(name = "sha256")
     val sha256: String,
+    val offset16: Int? = null,
+    @ColumnInfo(defaultValue = "''")
+    val caption: String = "",
 )

@@ -19,6 +19,7 @@ data class Draft(
     val revision: Long,
     val tags: List<String> = emptyList(),
     val images: List<String> = emptyList(),
+    val placements: List<ImagePlacement> = emptyList(),
 )
 
 /** Lightweight row used by the draft box. */
@@ -47,6 +48,7 @@ data class DraftSnapshot(
     val place: String? = null,
     val tags: List<String> = emptyList(),
     val images: List<String> = emptyList(),
+    val placements: List<ImagePlacement> = emptyList(),
 )
 
 sealed interface OpenDraftResult {

@@ -31,7 +31,10 @@ internal object ArchiveRecords {
     /** Caller keeps WriteGate for the entire snapshot including media, or supplies an isolated DB. */
     suspend fun writeLocked(db: DiaryDb, output: OutputStream, exportedMs: Long) = withContext(Dispatchers.IO) {
         audit(db)
-        val stream = RecordStream(exportedMs)
+        val inline = db.openHelper.readableDatabase.query(
+            "SELECT 1 FROM document_image WHERE offset16 IS NOT NULL OR caption <> '' LIMIT 1",
+        ).use { it.moveToFirst() }
+        val stream = RecordStream(exportedMs, if (inline) 2 else 1)
         val dao = db.archiveDao()
         pages<BookEntity>({ dao.books(it?.id.orEmpty()) }) { stream.write(it.toRecord(), output) }
         db.eachAsset { stream.write(it.toRecord(), output) }
@@ -48,7 +51,7 @@ internal object ArchiveRecords {
     suspend fun stage(temp: DiaryDb, input: InputStream, manifest: ManifestV1) {
         try {
             temp.withTransaction {
-                RecordStream(manifest.exportedMs).read(input, manifest) { it.insert(temp) }
+                RecordStream(manifest.exportedMs, manifest.version).read(input, manifest) { it.insert(temp) }
                 audit(temp)
             }
         } catch (_: SQLiteConstraintException) {
@@ -117,6 +120,22 @@ internal object ArchiveRecords {
                 val offset = it.getInt(1)
                 verify(offset in 0..text.length && (offset == text.length || !text[offset].isLowSurrogate()),
                     ArchiveIssue.RELATION)
+            }
+        }
+        db.openHelper.readableDatabase.query(
+            """SELECT d.body,i.offset16,i.caption,i.position FROM document_image i
+               JOIN document d ON d.id=i.document_id ORDER BY i.document_id,i.position""",
+        ).use {
+            var previous = 0
+            while (it.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val body = it.getString(0)
+                val placement = dev.localdiary.app.domain.model.ImagePlacement(
+                    if (it.isNull(1)) null else it.getInt(1), it.getString(2),
+                )
+                verify(placement.valid(body) && (it.getInt(3) == 0 || placement.offset(body) >= previous),
+                    ArchiveIssue.RELATION)
+                previous = placement.offset(body)
             }
         }
         dao.textEntries().use {

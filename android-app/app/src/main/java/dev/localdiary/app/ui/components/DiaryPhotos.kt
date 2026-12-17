@@ -2,6 +2,9 @@ package dev.localdiary.app.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import dev.localdiary.app.domain.model.ImagePlacement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -82,44 +85,56 @@ private fun Photo(
 @Composable
 fun DiaryPhotos(
     images: List<String>,
+    caption: (Int) -> String,
+    textBlock: @Composable (Int) -> Unit,
+    onCaption: ((Int, String) -> Unit)? = null,
     editable: Boolean = false,
     enabled: Boolean = true,
     onMove: (Int, Int) -> Unit = { _, _ -> },
     onRemove: (Int) -> Unit = {},
 ) {
-    if (images.isEmpty()) return
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var missing by remember { mutableStateOf(emptySet<String>()) }
     val colors = Ink.colors
-    Spacer(Modifier.height(16.dp))
-    if (editable) {
-        Text(stringResource(R.string.photos_hint, images.size), style = InkType.chip, color = colors.muted)
-        Spacer(Modifier.height(10.dp))
-    }
-    @Composable fun item(index: Int, hash: String) {
+    for (i in 0..images.size) {
+        textBlock(i)
+        if (i == images.size) break
+        val hash = images[i]
         key(hash) {
-            val shape = if (editable) Modifier.size(86.dp) else Modifier.fillMaxWidth()
-            Photo(hash, index, shape.testTag("photo_$index").clickable(enabled = enabled) { selected = hash },
-                thumbnail = editable, onMissing = { missing = if (it) missing + hash else missing - hash })
+            Spacer(Modifier.height(8.dp))
+            Photo(hash, i, Modifier.fillMaxWidth().testTag("photo_$i").clickable(enabled = enabled) {
+                selected = hash
+            }, onMissing = { missing = if (it) missing + hash else missing - hash })
+            val label = caption(i)
+            if (editable || label.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    .clickable(enabled = enabled && editable) { editing = hash }
+                    .testTag("photo_caption_$i"), contentAlignment = Alignment.Center) {
+                    Text(label.ifEmpty { stringResource(R.string.photo_caption) }, style = InkType.chip,
+                        color = colors.muted, modifier = Modifier.padding(vertical = 6.dp))
+                }
+            } else Spacer(Modifier.height(12.dp))
         }
     }
-    if (editable) {
-        val strip = rememberScrollState()
-        var oldCount by remember { mutableIntStateOf(0) }
-        LaunchedEffect(images.size) {
-            if (oldCount > 0 && images.size > oldCount) {
-                withFrameNanos { }
-                strip.scrollTo(strip.maxValue)
-            }
-            oldCount = images.size
-        }
-        Row(Modifier.horizontalScroll(strip), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            images.forEachIndexed { i, hash -> item(i, hash) }
-        }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            images.forEachIndexed { i, hash -> item(i, hash) }
-        }
+    val editIndex = images.indexOf(editing)
+    if (editIndex >= 0 && onCaption != null) {
+        var value by rememberSaveable(editing) { mutableStateOf(caption(editIndex)) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text(stringResource(R.string.photo_caption)) },
+            text = {
+                OutlinedTextField(value, { if (it.length <= ImagePlacement.MAX_CAPTION) value = it },
+                    singleLine = true, modifier = Modifier.testTag("caption_input"))
+            },
+            confirmButton = {
+                TextButton(onClick = { editing = null; onCaption(editIndex, value.trim()) },
+                    modifier = Modifier.testTag("caption_save")) { Text(stringResource(R.string.editor_complete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) { Text(stringResource(R.string.action_back)) }
+            },
+        )
     }
     val missingCount = images.count(missing::contains)
     if (missingCount > 0) {

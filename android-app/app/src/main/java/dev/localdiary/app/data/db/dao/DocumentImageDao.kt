@@ -22,8 +22,8 @@ interface DocumentImageDao {
 
     @Query(
         """
-        INSERT INTO document_image(document_id,position,sha256)
-        SELECT :chapterId,position,sha256 FROM document_image WHERE document_id=:id
+        INSERT INTO document_image(document_id,position,sha256,offset16,caption)
+        SELECT :chapterId,position,sha256,offset16,caption FROM document_image WHERE document_id=:id
         """,
     )
     suspend fun copyImages(chapterId: String, id: String): Long

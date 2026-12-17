@@ -1202,7 +1202,7 @@ private fun ReaderContinuousChapter(
     onTitleClick: (() -> Unit)?,
 ) {
     val colors = Ink.colors
-    val ranges = remember(chapter.body) { splitLogicalLines(chapter.body) }
+    val ranges = remember(chapter) { chapter.flow().ranges }
     val missingTitle = stringResource(R.string.reader_image_missing)
     val missingHint = stringResource(R.string.reader_image_missing_hint)
     val loadingText = stringResource(R.string.reader_image_loading)
@@ -1232,9 +1232,47 @@ private fun ReaderContinuousChapter(
                     modifier = if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier,
                 )
                 Spacer(Modifier.height(with(density) { titleBodyGapPx.toDp() }))
-                ranges.forEachIndexed { index, (start, end) ->
+                var nextImage = 0
+                for (lineIndex in 0..ranges.size) {
+                    while (metrics.imageBeforeLine.getOrNull(nextImage) == lineIndex) {
+                        val index = nextImage++
+                        val key = ReaderImageKey(chapter.id, index)
+                        val bitmap = images[key]
+                        val caption = chapter.placements.getOrNull(index)?.caption.orEmpty()
+                        Column(Modifier.height(with(density) { imageBlockHeightPx.toDp() }),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    bitmap != null -> Image(
+                                        bitmap = bitmap,
+                                        contentDescription = stringResource(R.string.reader_image_page, index + 1),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    images.containsKey(key) -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(missingTitle, style = InkType.emptyBody, color = colors.muted)
+                                        Text(
+                                            missingHint,
+                                            style = InkType.chip,
+                                            color = colors.muted,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                    else -> Text(loadingText, style = InkType.chip, color = colors.muted)
+                                }
+                            }
+                            if (caption.isNotEmpty()) Text(caption, style = dateStyle, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    val (start, end) = ranges.getOrNull(lineIndex) ?: break
                     if (start == end) {
-                        val heightPx = metrics.lines.getOrNull(index)?.heights?.sum() ?: 1
+                        val heightPx = metrics.lines.getOrNull(lineIndex)?.heights?.sum() ?: 1
                         Spacer(Modifier.height(with(density) { heightPx.toDp() }))
                     } else {
                         Text(
@@ -1242,35 +1280,6 @@ private fun ReaderContinuousChapter(
                             style = bodyStyle,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    }
-                }
-                chapter.images.forEachIndexed { index, _ ->
-                    val key = ReaderImageKey(chapter.id, index)
-                    val bitmap = images[key]
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .height(with(density) { imageBlockHeightPx.toDp() })
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when {
-                            bitmap != null -> Image(
-                                bitmap = bitmap,
-                                contentDescription = stringResource(R.string.reader_image_page, index + 1),
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            images.containsKey(key) -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(missingTitle, style = InkType.emptyBody, color = colors.muted)
-                                Text(
-                                    missingHint,
-                                    style = InkType.chip,
-                                    color = colors.muted,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            else -> Text(loadingText, style = InkType.chip, color = colors.muted)
-                        }
                     }
                 }
             }

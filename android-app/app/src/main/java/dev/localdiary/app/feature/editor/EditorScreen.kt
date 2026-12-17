@@ -9,6 +9,10 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.ui.components.DiaryPhotos
+import androidx.compose.runtime.key
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -140,7 +144,8 @@ fun EditorRoute(
             state = state,
             clockProvider = clockProvider,
             titleState = viewModel.titleState,
-            bodyState = viewModel.bodyState,
+            blocks = viewModel.blocks,
+            onCaption = viewModel::changeCaption,
             titleInputTransformation = viewModel.titleInputTransformation,
             bodyInputTransformation = viewModel.bodyInputTransformation,
             onMetadata = viewModel::onMetadataChange,
@@ -196,7 +201,8 @@ fun EditorScreen(
     state: EditorUiState,
     clockProvider: ClockProvider,
     titleState: TextFieldState,
-    bodyState: TextFieldState,
+    blocks: EditorBlocks,
+    onCaption: (Int, String) -> Unit,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
     onMetadata: (String?, String?, List<String>) -> Unit,
@@ -334,7 +340,8 @@ fun EditorScreen(
                     state = state,
                     clockProvider = clockProvider,
                     titleState = titleState,
-                    bodyState = bodyState,
+                    blocks = blocks,
+                    onCaption = onCaption,
                     titleInputTransformation = titleInputTransformation,
                     bodyInputTransformation = bodyInputTransformation,
                     onMetadata = onMetadata,
@@ -495,7 +502,8 @@ private fun EditorForm(
     state: EditorUiState,
     clockProvider: ClockProvider,
     titleState: TextFieldState,
-    bodyState: TextFieldState,
+    blocks: EditorBlocks,
+    onCaption: (Int, String) -> Unit,
     titleInputTransformation: InputTransformation,
     bodyInputTransformation: InputTransformation,
     onMetadata: (String?, String?, List<String>) -> Unit,
@@ -512,18 +520,9 @@ private fun EditorForm(
     val horizontalPadding = InkDimens.pagePadding()
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
-    var previousCount by rememberSaveable { mutableStateOf(state.images.size) }
-    LaunchedEffect(state.images.size) {
-        if (state.images.size > previousCount) {
-            withFrameNanos { }
-            scroll.scrollTo(scroll.maxValue)
-        }
-        previousCount = state.images.size
-    }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val sheetHeight = with(LocalDensity.current) {
-        // Leave space for the photo strip without scrolling the date and title off a short entry.
-        val reserved = if (state.images.isEmpty()) 278.dp else 454.dp
+        val reserved = 278.dp
         (windowHeight.toDp() - reserved).coerceAtLeast(128.dp)
     }
     val inputEnabled = !state.completing && !state.imageBusy && state.waitingImages == 0 && state.savedEntryId == null
@@ -607,41 +606,62 @@ private fun EditorForm(
                 )
             }
             Spacer(Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = sheetHeight)
-                    .drawBehind {
-                        // Keep the ruling on the same baseline grid as the text, even at large font scales.
-                        val step = bodyStyle.lineHeight.toPx().coerceAtLeast(1f)
-                        val first = ((scroll.value - windowHeight).coerceAtLeast(0) / step).toInt() + 1
-                        val last = (minOf(size.height, scroll.value + windowHeight.toFloat()) / step).toInt()
-                        for (line in first..last) {
-                            val y = line * step - 0.5f
-                            drawLine(colors.edge, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+            DiaryPhotos(blocks.images, editable = true, enabled = inputEnabled,
+                onMove = onMove, onRemove = onRemove, caption = blocks::caption, onCaption = onCaption,
+                textBlock = { index ->
+                    val bodyState = blocks.fields[index]
+                    key(bodyState) {
+                        val minHeight = when {
+                            blocks.images.isEmpty() -> sheetHeight
+                            index == blocks.images.size -> 96.dp
+                            else -> 36.dp
                         }
-                    },
-            ) {
-                if (bodyState.text.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.editor_body_placeholder),
-                        style = bodyStyle.copy(color = colors.muted),
-                    )
-                }
-                BasicTextField(
-                    state = bodyState,
-                    inputTransformation = bodyInputTransformation,
-                    enabled = inputEnabled,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = sheetHeight)
-                        .testTag("editor_body"),
-                    textStyle = bodyStyle,
-                    cursorBrush = SolidColor(colors.accent),
-                )
-            }
-            DiaryPhotos(state.images, editable = true, enabled = inputEnabled,
-                onMove = onMove, onRemove = onRemove)
+                        val requester = remember { FocusRequester() }
+                        LaunchedEffect(inputEnabled, blocks.focusAfterEdit) {
+                            if (inputEnabled && blocks.focusAfterEdit === bodyState) {
+                                withFrameNanos { }
+                                requester.requestFocus()
+                                blocks.focusAfterEdit = null
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = minHeight)
+                                .drawBehind {
+                                    // Keep the ruling on the same baseline grid as the text, even at large font scales.
+                                    val step = bodyStyle.lineHeight.toPx().coerceAtLeast(1f)
+                                    val first = ((scroll.value - windowHeight).coerceAtLeast(0) / step).toInt() + 1
+                                    val last = (minOf(size.height, scroll.value + windowHeight.toFloat()) / step).toInt()
+                                    for (line in first..last) {
+                                        val y = line * step - 0.5f
+                                        drawLine(colors.edge, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                                    }
+                                },
+                        ) {
+                            if (bodyState.text.isEmpty() && blocks.images.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.editor_body_placeholder),
+                                    style = bodyStyle.copy(color = colors.muted),
+                                )
+                            }
+                            BasicTextField(
+                                state = bodyState,
+                                inputTransformation = bodyInputTransformation,
+                                enabled = inputEnabled,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = minHeight)
+                                    .focusRequester(requester)
+                                    .onFocusChanged { if (it.isFocused) blocks.focused(index) }
+                                    .testTag(if (index == 0) "editor_body" else "editor_body_$index"),
+                                textStyle = bodyStyle,
+                                cursorBrush = SolidColor(colors.accent),
+                            )
+                        }
+                    }
+                },
+            )
             Spacer(Modifier.height(24.dp))
         }
         HorizontalDivider(color = colors.edge)
@@ -688,10 +708,10 @@ private fun EditorForm(
                     }
                 }
             }
-            if (bodyState.text.length >= EntryRules.MAX_BODY_LENGTH - 100 ||
+            if (blocks.length >= EntryRules.MAX_BODY_LENGTH - 100 ||
                 state.error == EditorError.BODY_TOO_LONG
             ) {
-                Text(stringResource(R.string.editor_count, bodyState.text.length, EntryRules.MAX_BODY_LENGTH),
+                Text(stringResource(R.string.editor_count, blocks.length, EntryRules.MAX_BODY_LENGTH),
                     style = InkType.chip, color = colors.muted)
             }
         }

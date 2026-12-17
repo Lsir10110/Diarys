@@ -25,6 +25,9 @@ import dev.localdiary.app.domain.model.Draft
 import dev.localdiary.app.domain.model.ImageAttachResult
 import dev.localdiary.app.domain.model.ImageIssue
 import dev.localdiary.app.domain.model.ImageSource
+import dev.localdiary.app.domain.model.ImageInsertion
+import dev.localdiary.app.domain.model.ImagePlacement
+import dev.localdiary.app.domain.model.withImage
 import dev.localdiary.app.domain.model.DraftCommitResult
 import dev.localdiary.app.domain.model.DraftDiscardResult
 import dev.localdiary.app.domain.model.DraftSaveResult
@@ -127,7 +130,14 @@ class EditorViewModel(
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
     val titleState = TextFieldState()
-    val bodyState = TextFieldState()
+    val blocks = EditorBlocks()
+    val bodyState get() = blocks.fields.first()
+    private var initialPlacements = emptyList<ImagePlacement>()
+    private var pendingInsert: LongArray? = handle?.get("photoTarget")
+        set(value) {
+            field = value
+            handle?.set("photoTarget", value)
+        }
 
     val titleInputTransformation = InputTransformation {
         val candidate = asCharSequence().toString()
@@ -145,7 +155,7 @@ class EditorViewModel(
     val bodyInputTransformation = InputTransformation {
         val candidate = asCharSequence().toString()
         val normalized = EntryRules.normalizeLineEndings(candidate)
-        if (normalized.length > EntryRules.MAX_BODY_LENGTH) {
+        if (normalized.length + blocks.length - originalText.length > EntryRules.MAX_BODY_LENGTH) {
             _state.update { it.copy(error = EditorError.BODY_TOO_LONG) }
             revertAllChanges()
         } else if (normalized.contains('\u0000') ||
@@ -242,7 +252,8 @@ class EditorViewModel(
     private fun applyDraft(result: OpenDraftResult.Ready, askResume: Boolean) {
         val draft = result.draft
         titleState.setTextAndPlaceCursorAtEnd(draft.title)
-        bodyState.setTextAndPlaceCursorAtEnd(draft.body)
+        blocks.restore(draft.body, draft.images, draft.placements)
+        initialPlacements = blocks.placements()
         if (!askResume) handle?.set("activeDraft", draft.id)
         initialMetadata = Metadata(draft.mood, draft.place, draft.tags)
         initialImages = draft.images
@@ -251,7 +262,7 @@ class EditorViewModel(
         initialDateText = DiaryDates.formatDate(draft.diaryDate)
         initialTimeText = DiaryDates.formatMinute(draft.minute)
         initialZoneId = draft.zoneId
-        savedSnapshot = draft.toSnapshot()
+        savedSnapshot = draft.toSnapshot().copy(placements = initialPlacements)
         changeSeq = 0
         ackedSeq = 0
         firstPendingAtNanos = null
@@ -357,13 +368,13 @@ class EditorViewModel(
         val st = _state.value
         return ObservedText(
             title = titleState.text.toString(),
-            body = bodyState.text.toString(),
+            body = blocks.body(),
             dateText = st.dateText,
             timeText = st.timeText,
             zoneId = st.zoneId,
             metadata = st.metadata(),
             titleComposing = titleState.composition != null,
-            bodyComposing = bodyState.composition != null,
+            bodyComposing = blocks.composing,
         )
     }
 
@@ -371,9 +382,9 @@ class EditorViewModel(
         val textFlow = snapshotFlow {
             TextSnapshot(
                 title = titleState.text.toString(),
-                body = bodyState.text.toString(),
+                body = blocks.body(),
                 titleComposing = titleState.composition != null,
-                bodyComposing = bodyState.composition != null,
+                bodyComposing = blocks.composing,
             )
         }
         val metadataFlow = _state
@@ -443,7 +454,7 @@ class EditorViewModel(
             observed.timeText != initialTimeText ||
             observed.zoneId != initialZoneId ||
             observed.metadata != initialMetadata ||
-            _state.value.images != initialImages
+            _state.value.images != initialImages || blocks.placements() != initialPlacements
 
     private sealed interface SnapshotParse {
         data class Ok(val snapshot: DraftSnapshot) : SnapshotParse
@@ -469,6 +480,7 @@ class EditorViewModel(
                 place = observed.metadata.place,
                 tags = observed.metadata.tags,
                 images = st.images,
+                placements = blocks.placements(),
             ),
         )
     }
@@ -581,7 +593,7 @@ class EditorViewModel(
     private suspend fun settleComposition(): Boolean {
         val settled = withTimeoutOrNull(1200) {
             snapshotFlow {
-                titleState.composition != null || bodyState.composition != null
+                titleState.composition != null || blocks.composing
             }.first { !it }
         }
         if (settled == null) {
@@ -619,29 +631,46 @@ class EditorViewModel(
     fun requestPicker() = imageAction { id, snapshot ->
         if (snapshot.images.size >= DraftRules.MAX_IMAGES) return@imageAction
         if (snapshot != savedSnapshot && !performFlushLocked(id, snapshot, changeSeq)) return@imageAction
+        val target = blocks.target()
+        pendingInsert = longArrayOf(target.index.toLong(), target.offset16.toLong(),
+            _state.value.expectedRevision, snapshot.baseRevision ?: -1)
         _state.update { it.copy(pickerRequested = true) }
     }
 
     fun pickerLaunched() { _state.update { it.copy(pickerRequested = false) } }
-    fun pickerFailed() { _state.update { it.copy(pickerRequested = false, imageIssue = ImageIssue.PICKER_FAILED) } }
+    fun pickerFailed() { pendingInsert = null; _state.update { it.copy(pickerRequested = false, imageIssue = ImageIssue.PICKER_FAILED) } }
 
     fun addImages(selection: List<ImageSource>) {
-        if (selection.isEmpty()) return
+        if (selection.isEmpty()) {
+            pendingInsert = null
+            return
+        }
         if (_state.value.loading || _state.value.resumePrompt) {
             pendingSelection = selection
             return
         }
         imageAction { id, snapshot ->
+            val saved = pendingInsert
+            var target = if (saved != null) ImageInsertion(saved[0].toInt(), saved[1].toInt()) else blocks.target()
+            if (!blocks.accepts(target) || (saved != null &&
+                (saved[2] != _state.value.expectedRevision || saved[3] != (snapshot.baseRevision ?: -1L)))) {
+                pickerFailed()
+                return@imageAction
+            }
             var current = snapshot
             val room = DraftRules.MAX_IMAGES - current.images.size
             val batch = selection.take(room)
             var notice = if (selection.size > room) ImageIssue.LIMIT else null
             for ((index, source) in batch.withIndex()) {
                 _state.update { it.copy(processingIndex = index + 1, processingCount = batch.size) }
-                val result = repository.attachImage(id, _state.value.expectedRevision, current, source)
+                val result = repository.attachImage(id, _state.value.expectedRevision, current, target, source)
                 when (result) {
                     is ImageAttachResult.Added -> {
-                        current = current.copy(images = current.images + result.hash)
+                        current = current.withImage(result.hash, target)
+                        blocks.insert(target, result.hash)
+                        target = target.copy(index = target.index + 1)
+                        pendingInsert = longArrayOf(target.index.toLong(), target.offset16.toLong(),
+                            result.save.revision, current.baseRevision ?: -1)
                         acknowledge(result.save, current, ++changeSeq)
                     }
                     is ImageAttachResult.Rejected -> {
@@ -659,6 +688,7 @@ class EditorViewModel(
                     }
                 }
             }
+            pendingInsert = null
             _state.update { it.copy(imageIssue = notice) }
         }
     }
@@ -679,17 +709,31 @@ class EditorViewModel(
     fun moveImage(from: Int, to: Int) = imageAction { id, snapshot ->
         if (from !in snapshot.images.indices || to !in snapshot.images.indices || from == to) return@imageAction
         val images = snapshot.images.toMutableList().apply { add(to, removeAt(from)) }
-        changeImages(id, snapshot.copy(images = images))
+        val captions = snapshot.placements.map { it.caption }.toMutableList().apply { add(to, removeAt(from)) }
+        changeImages(id, snapshot.copy(images = images,
+            placements = snapshot.placements.mapIndexed { i, slot -> slot.copy(caption = captions[i]) }))
+    }
+
+    fun changeCaption(index: Int, caption: String) = imageAction { id, snapshot ->
+        if (index !in snapshot.images.indices || snapshot.placements[index].caption == caption) return@imageAction
+        val slots = snapshot.placements.toMutableList()
+        slots[index] = slots[index].copy(caption = caption)
+        changeImages(id, snapshot.copy(placements = slots))
     }
 
     fun removeImage(index: Int) = imageAction { id, snapshot ->
         if (index !in snapshot.images.indices) return@imageAction
-        changeImages(id, snapshot.copy(images = snapshot.images.filterIndexed { i, _ -> i != index }))
+        changeImages(id, snapshot.copy(
+            images = snapshot.images.filterIndexed { i, _ -> i != index },
+            placements = snapshot.placements.filterIndexed { i, _ -> i != index },
+        ), removed = index)
     }
 
-    private suspend fun changeImages(id: String, next: DraftSnapshot) {
+    private suspend fun changeImages(id: String, next: DraftSnapshot, removed: Int? = null) {
         val seq = ++changeSeq
-        if (!performFlushLocked(id, next, seq)) {
+        if (performFlushLocked(id, next, seq)) {
+            blocks.applySaved(next.images, next.placements, removed)
+        } else {
             // No optimistic state to undo. Keep any pending text changes eligible for autosave.
             if (changeSeq == seq) changeSeq--
             _state.update { it.copy(imageIssue = ImageIssue.WRITE_FAILED) }
@@ -1012,7 +1056,7 @@ class EditorViewModel(
             initial.resumePrompt || initial.exitPrompt || initial.pickerRequested
         ) return false
         if (initial.missing || initial.savedEntryId != null || sessionClosed || initial.draftId == null) return true
-        if (titleState.composition != null || bodyState.composition != null) return false
+        if (titleState.composition != null || blocks.composing) return false
         return writeMutex.withLock {
             repeat(3) {
                 val st = _state.value

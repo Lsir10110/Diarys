@@ -1,6 +1,19 @@
 package dev.localdiary.app.feature.editor
 
 import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.performTextReplacement
+import dev.localdiary.app.core.WriteGate
+import dev.localdiary.app.data.files.AssetStore
+import dev.localdiary.app.domain.model.DraftCommitResult
+import dev.localdiary.app.domain.model.ImageAttachResult
+import dev.localdiary.app.domain.model.ImageInsertion
+import dev.localdiary.app.domain.model.ImagePlacement
+import dev.localdiary.app.ui.components.LocalAssetStore
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import dev.localdiary.app.data.repo.DiaryRepository
@@ -156,6 +169,52 @@ class EditorFlowTest {
         assertEquals("山雨", runBlocking { repository.getEntry(savedEntryId!!) }!!.body)
         assertEquals(1, runBlocking { repository.timeline(null).size })
         assertEquals(0, runBlocking { repository.drafts().size })
+    }
+
+    @Test fun editBothSidesOfStoredPhotoAndSaveCaption() {
+        val root = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+        try {
+            val store = AssetStore(root, root)
+            repository = RoomDiaryRepository(database, clock, WriteGate(), store)
+            val id = UUID.randomUUID().toString()
+            val bytes = ByteArrayOutputStream()
+            val bitmap = Bitmap.createBitmap(64, 40, Bitmap.Config.ARGB_8888)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+            bitmap.recycle()
+            val entry = runBlocking {
+                val draft = DraftSnapshot("", "山海", LocalDate.of(2026, 12, 16), 500, "UTC")
+                val added = repository.attachImage(id, 0, draft, ImageInsertion(0, 1)) {
+                    bytes.toByteArray().inputStream()
+                } as ImageAttachResult.Added
+                (repository.commitDraft(id, added.save.revision) as DraftCommitResult.Success).entryId
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalAssetStore provides store) {
+                    DiaryTheme {
+                        EditorRoute(repository, clock, entry, null, null, {}, { savedEntryId = it })
+                    }
+                }
+            }
+            compose.waitUntil(8000) {
+                compose.onAllNodesWithTag("photo_loaded_0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("山").assertExists()
+            compose.onNodeWithText("海").assertExists()
+            compose.onNodeWithTag("editor_body").performTextReplacement("雪山")
+            compose.onNodeWithTag("editor_body_1").performTextReplacement("大海")
+            compose.onNodeWithTag("photo_caption_0").performClick()
+            compose.onNodeWithTag("caption_input").performTextInput("海岸")
+            compose.onNodeWithTag("caption_save").performClick()
+            compose.waitUntil(8000) { compose.onAllNodes(androidx.compose.ui.test.hasText("海岸")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("完成").performClick()
+            compose.waitUntil(8000) { savedEntryId != null }
+            val saved = runBlocking { repository.getEntry(entry) }!!
+            assertEquals(entry, savedEntryId)
+            assertEquals("雪山大海", saved.body)
+            assertEquals(listOf(ImagePlacement(2, "海岸")), saved.placements)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @After

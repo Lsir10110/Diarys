@@ -25,9 +25,8 @@ data class LogicalLineMetrics(
 )
 
 /**
- * Pure pagination from docs/05-reader.md. Order is fixed: title/date area, body
- * text (flowing right under the title on the first page when it fits), then one
- * exclusive page per image. Every step consumes at least one visual line, one
+ * Text flows under the title. An inline photo ends the current text page and
+ * gets its own page. Every step consumes at least one visual line, one
  * image block or ends, and no visual line is repeated.
  */
 object ReaderPagination {
@@ -37,6 +36,7 @@ object ReaderPagination {
         imageCount: Int,
         ordinal: Int,
         lines: List<LogicalLineMetrics>,
+        imageBeforeLine: List<Int> = emptyList(),
     ): List<ReaderPage> {
         val pageHeight = contentHeightPx.coerceAtLeast(1)
         val visualLines = ArrayList<Pair<Int, Int>>()
@@ -46,9 +46,12 @@ object ReaderPagination {
         var cursor = 0
         val pages = ArrayList<ReaderPage>()
 
+        var image = 0
+        fun atImage() = image < imageCount &&
+            (imageBeforeLine.getOrNull(image) ?: lines.size) <= (visualLines.getOrNull(cursor)?.first ?: lines.size)
         val firstSlices = ArrayList<ReaderLineSlice>()
         var used = titleBlockHeightPx.coerceAtLeast(0)
-        while (cursor < visualLines.size) {
+        while (cursor < visualLines.size && !atImage()) {
             val (logical, visual) = visualLines[cursor]
             val height = lines[logical].heights[visual]
             if (used + height > pageHeight) break
@@ -65,10 +68,16 @@ object ReaderPagination {
             },
         )
 
-        while (cursor < visualLines.size) {
+        while (cursor < visualLines.size || image < imageCount) {
+            if (atImage()) {
+                pages += ReaderPage(ReaderPageKind.IMAGE, imageIndex = image,
+                    anchor = BookProgress(ordinal, image + 1, 0))
+                image++
+                continue
+            }
             val slices = ArrayList<ReaderLineSlice>()
             var pageUsed = 0
-            while (cursor < visualLines.size) {
+            while (cursor < visualLines.size && !atImage()) {
                 val (logical, visual) = visualLines[cursor]
                 val height = lines[logical].heights[visual]
                 if (slices.isNotEmpty() && pageUsed + height > pageHeight) break
@@ -87,13 +96,6 @@ object ReaderPagination {
             )
         }
 
-        for (image in 0 until imageCount.coerceAtLeast(0)) {
-            pages += ReaderPage(
-                kind = ReaderPageKind.IMAGE,
-                imageIndex = image,
-                anchor = BookProgress(ordinal, image + 1, 0),
-            )
-        }
         return pages
     }
 

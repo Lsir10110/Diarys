@@ -25,7 +25,7 @@ import dev.localdiary.app.data.db.entity.DocumentTagEntity
         DocumentImageEntity::class,
         AnchorEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class DiaryDb : RoomDatabase() {

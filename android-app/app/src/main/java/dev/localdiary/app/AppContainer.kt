@@ -20,6 +20,7 @@ import dev.localdiary.app.core.SystemClockProvider
 import dev.localdiary.app.core.WriteGate
 import dev.localdiary.app.data.db.DiaryDb
 import dev.localdiary.app.data.db.MIGRATION_1_2
+import dev.localdiary.app.data.db.MIGRATION_2_3
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.data.repo.RoomDiaryRepository
 
@@ -37,7 +38,7 @@ class AppContainer(
         application,
         DiaryDb::class.java,
         DiaryDb.NAME,
-    ).addMigrations(MIGRATION_1_2).build()
+    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
 
     val images = AssetStore(application.noBackupFilesDir, application.cacheDir)
 

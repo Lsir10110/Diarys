@@ -103,14 +103,16 @@ internal object ArchiveJson {
         verify(obj["format"] == JsonPrimitive("local-diary"))
         val version = obj["version"] as? JsonPrimitive
         verify(version != null && !version.isString && version.longOrNull != null)
-        verify(version == JsonPrimitive(1), ArchiveIssue.VERSION)
+        verify(version == JsonPrimitive(1) || version == JsonPrimitive(2), ArchiveIssue.VERSION)
         val value = Json.decodeFromJsonElement<ManifestV1>(obj)
         verify(Json.encodeToJsonElement(value) == obj)
         value.validate()
         value
     }
 
-    fun record(text: String): RecordV1 = parse {
+    private val imageJson = Json { encodeDefaults = true }
+
+    fun record(text: String, version: Int = 2): RecordV1 = parse {
         val obj = ObjectReader(text).read()
         verify(obj.size == 2)
         val row = obj["row"] as? JsonObject ?: throw ArchiveRejected(ArchiveIssue.INVALID)
@@ -124,12 +126,16 @@ internal object ArchiveJson {
             else -> throw ArchiveRejected(ArchiveIssue.INVALID)
         }
         // Reject implicit conversions (e.g. quoted integers) and missing nullable columns.
-        verify(result.fields() == row)
+        if (result is DocumentImageV1) {
+            verify(("offset16" in row && "caption" in row) == (version == 2), ArchiveIssue.VERSION)
+            val fields = imageJson.encodeToJsonElement(result).jsonObject
+            verify(row == if (version == 2) fields else fields - listOf("offset16", "caption"))
+        } else verify(result.fields() == row)
         result
     }
 
-    fun encode(record: RecordV1): ByteArray = buildJsonObject {
+    fun encode(record: RecordV1, version: Int = 2): ByteArray = buildJsonObject {
         put("table", record.table.wireName)
-        put("row", record.fields())
+        put("row", if (record is DocumentImageV1 && version == 2) imageJson.encodeToJsonElement(record) else record.fields())
     }.toString().toByteArray(Charsets.UTF_8)
 }

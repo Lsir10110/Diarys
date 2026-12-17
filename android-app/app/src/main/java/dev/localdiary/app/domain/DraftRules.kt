@@ -1,6 +1,7 @@
 package dev.localdiary.app.domain
 
 import dev.localdiary.app.domain.model.DraftSnapshot
+import dev.localdiary.app.domain.model.ImagePlacement
 import dev.localdiary.app.domain.model.EntryField
 import dev.localdiary.app.domain.model.EntryValidationError
 
@@ -38,6 +39,7 @@ object DraftRules {
             return EntryValidationError.InvalidCharacters(EntryField.BODY)
         }
         if (!MetadataRules.valid(snapshot.mood, snapshot.place, snapshot.tags) ||
+            !ImagePlacement.validAll(body, snapshot.images.size, snapshot.placements) ||
             !validImages(snapshot.images) || snapshot.diaryDate !in DiaryDates.MIN_DATE..DiaryDates.MAX_DATE ||
             snapshot.minute !in 0..1439 ||
             snapshot.zoneId.isBlank()

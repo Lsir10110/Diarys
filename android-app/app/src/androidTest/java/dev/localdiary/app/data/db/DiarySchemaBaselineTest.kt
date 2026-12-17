@@ -53,11 +53,12 @@ class DiarySchemaBaselineTest {
         database = room
         val roomSqlite = room.openHelper.writableDatabase
 
-        assertEquals(2, roomSqlite.version)
+        assertEquals(3, roomSqlite.version)
         assertEquals(1, pragmaInt(roomSqlite, "PRAGMA foreign_keys"))
 
         referenceHelper = createReferenceDatabase()
         val referenceSqlite = referenceHelper!!.writableDatabase
+        MIGRATION_2_3.migrate(referenceSqlite)
 
         assertEquals(EXPECTED_TABLES, tableNames(referenceSqlite))
         assertEquals(EXPECTED_TABLES, tableNames(roomSqlite))
@@ -77,10 +78,10 @@ class DiarySchemaBaselineTest {
 
     @Test
     fun exportedSchemaJsonDescribesAllSixTables() {
-        val schema = JSONObject(readTestAsset("dev.localdiary.app.data.db.DiaryDb/2.json"))
+        val schema = JSONObject(readTestAsset("dev.localdiary.app.data.db.DiaryDb/3.json"))
         assertEquals(1, schema.getInt("formatVersion"))
         val databaseJson = schema.getJSONObject("database")
-        assertEquals(2, databaseJson.getInt("version"))
+        assertEquals(3, databaseJson.getInt("version"))
         val entities = databaseJson.getJSONArray("entities")
         val tableNames = buildSet {
             for (index in 0 until entities.length()) {
@@ -136,7 +137,7 @@ class DiarySchemaBaselineTest {
             assertEquals(BASELINE_DRAFT_ID, reopened.documentDao().getById(BASELINE_DRAFT_ID)?.id)
         }
 
-        assertEquals(2, sqlite.version)
+        assertEquals(3, sqlite.version)
         assertAuditClean(sqlite)
         assertForeignKeysClean(sqlite)
         assertEquals(listOf("ok"), integrityCheck(sqlite))
@@ -168,7 +169,7 @@ class DiarySchemaBaselineTest {
             db.execSQL("INSERT INTO anchor VALUES (?, 'PROGRESS', 0, 0, 0, 5)", arrayOf(book))
         }
         val migrated = Room.databaseBuilder(context, DiaryDb::class.java, referenceDbName)
-            .addMigrations(MIGRATION_1_2).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
         database = migrated
         runBlocking {
             val docs = migrated.documentDao()
@@ -178,7 +179,10 @@ class DiarySchemaBaselineTest {
             assertEquals("另一篇", docs.getById(collision)!!.body)
             assertEquals("修改", docs.getById(draft)!!.body)
             assertEquals(listOf("旅行"), migrated.documentTagDao().tagsOf(target))
-            assertEquals(TEST_SHA, migrated.documentImageDao().imagesOf(draft).single().sha256)
+            val photo = migrated.documentImageDao().imagesOf(draft).single()
+            assertEquals(TEST_SHA, photo.sha256)
+            assertEquals(null, photo.offset16)
+            assertEquals("", photo.caption)
             assertEquals(target, docs.getById(chapter)!!.sourceId)
             assertEquals(0, migrated.anchorDao().get(book, "PROGRESS")!!.block)
             assertEquals(null, docs.getById(old))

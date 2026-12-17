@@ -16,6 +16,7 @@ import dev.localdiary.app.domain.model.DraftSnapshot
 import dev.localdiary.app.domain.model.DraftSummary
 import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.ImageSource
+import dev.localdiary.app.domain.model.ImageInsertion
 import dev.localdiary.app.domain.model.ImageAttachResult
 import dev.localdiary.app.domain.model.EntryQuery
 import dev.localdiary.app.domain.model.BookCandidate
@@ -75,6 +76,7 @@ interface DiaryRepository {
         draftId: String,
         expectedRevision: Long,
         snapshot: DraftSnapshot,
+        target: ImageInsertion? = null,
         source: ImageSource,
     ): ImageAttachResult
 

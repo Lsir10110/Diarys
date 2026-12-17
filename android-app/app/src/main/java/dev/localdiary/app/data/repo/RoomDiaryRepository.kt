@@ -8,6 +8,9 @@ import dev.localdiary.app.data.db.entity.AssetEntity
 import dev.localdiary.app.domain.model.ImageAttachResult
 import dev.localdiary.app.domain.model.ImageIssue
 import dev.localdiary.app.domain.model.ImageSource
+import dev.localdiary.app.domain.model.ImageInsertion
+import dev.localdiary.app.domain.model.ImagePlacement
+import dev.localdiary.app.domain.model.withImage
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
@@ -134,6 +137,7 @@ class RoomDiaryRepository(
             return@withTransaction null
         }
         val date = DiaryDates.parseDate(entity.diaryDate) ?: return@withTransaction null
+        val photos = imageDao.imagesOf(id)
         Entry(
             id = entity.id,
             diaryDate = date,
@@ -148,7 +152,8 @@ class RoomDiaryRepository(
             updatedMs = entity.updatedMs,
             revision = entity.revision,
             tags = tagDao.tagsOf(id),
-            images = imageDao.imagesOf(id).map { it.sha256 },
+            images = photos.map { it.sha256 },
+            placements = photos.map { ImagePlacement(it.offset16, it.caption) },
         )
     }
 
@@ -312,6 +317,7 @@ class RoomDiaryRepository(
                             val dateOfEntry = DiaryDates.parseDate(entry.diaryDate)
                                 ?: return@withTransaction OpenDraftResult.NotFound
                             val now = clockProvider.now().toEpochMilli()
+                            val photos = imageDao.imagesOf(entry.id)
                             OpenDraftResult.Ready(
                                 draft = Draft(
                                     id = idGenerator(), draftOf = entry.id, baseRevision = entry.revision,
@@ -319,7 +325,8 @@ class RoomDiaryRepository(
                                     title = entry.title, body = entry.body, mood = entry.mood, place = entry.place,
                                     createdMs = now, updatedMs = now, revision = 0,
                                     tags = tagDao.tagsOf(entry.id),
-                                    images = imageDao.imagesOf(entry.id).map { it.sha256 },
+                                    images = photos.map { it.sha256 },
+                                    placements = photos.map { ImagePlacement(it.offset16, it.caption) },
                                 ),
                                 currentUpdatedMs = entry.updatedMs,
                             )
@@ -394,6 +401,7 @@ class RoomDiaryRepository(
         draftId: String,
         expectedRevision: Long,
         snapshot: DraftSnapshot,
+        target: ImageInsertion?,
         source: ImageSource,
     ): ImageAttachResult {
         val files = store ?: return ImageAttachResult.Rejected(ImageIssue.WRITE_FAILED)
@@ -406,10 +414,13 @@ class RoomDiaryRepository(
             files.stage(source) { image ->
                 val hash = image.asset.sha256
                 if (hash in snapshot.images) return@stage ImageAttachResult.Rejected(ImageIssue.DUPLICATE)
+                val next = normalized.withImage(hash, target)
+                DraftRules.validationError(next)?.let {
+                    return@stage ImageAttachResult.SaveFailed(DraftSaveResult.Invalid(it))
+                }
                 writeGate.withLock {
                     currentCoroutineContext().ensureActive()
                     files.promote(image)
-                    val next = normalized.copy(images = normalized.images + hash)
                     when (val save = saveLocked(draftId, expectedRevision, next, image.asset)) {
                         is DraftSaveResult.Success -> ImageAttachResult.Added(hash, save)
                         else -> ImageAttachResult.SaveFailed(save)
@@ -507,7 +518,7 @@ class RoomDiaryRepository(
                 sourceId = null,
             )
             documents.insert(entity)
-            replaceChildren(draftId, normalized.tags, normalized.images, asset)
+            replaceChildren(draftId, normalized.tags, normalized.images, normalized.placements, asset)
             DraftSaveResult.Success(
                 revision = 1,
                 updatedMs = now,
@@ -544,7 +555,7 @@ class RoomDiaryRepository(
                     DraftSaveResult.StaleRevision
                 }
             }
-            replaceChildren(draftId, normalized.tags, normalized.images, asset)
+            replaceChildren(draftId, normalized.tags, normalized.images, normalized.placements, asset)
             val saved = documents.getById(draftId)
                 ?: return@withTransaction DraftSaveResult.NotFound
             val original = saved.draftOf?.let { id ->
@@ -730,6 +741,7 @@ class RoomDiaryRepository(
         documentId: String,
         tagList: List<String>,
         imageHashes: List<String>,
+        placements: List<ImagePlacement>,
         asset: AssetEntity?,
     ) {
         if (asset != null) {
@@ -745,7 +757,8 @@ class RoomDiaryRepository(
         if (imageHashes.isNotEmpty()) {
             imageDao.insertAll(
                 imageHashes.mapIndexed { position, sha ->
-                    DocumentImageEntity(documentId, position, sha)
+                    val slot = placements.getOrNull(position)
+                    DocumentImageEntity(documentId, position, sha, slot?.offset16, slot?.caption.orEmpty())
                 },
             )
         }
@@ -762,7 +775,7 @@ class RoomDiaryRepository(
         if (draftImages.isNotEmpty()) {
             imageDao.insertAll(
                 draftImages.mapIndexed { position, image ->
-                    DocumentImageEntity(entryId, position, image.sha256)
+                    image.copy(documentId = entryId, position = position)
                 },
             )
         }
@@ -771,6 +784,7 @@ class RoomDiaryRepository(
     private suspend fun DocumentEntity.toDraft(): Draft? {
         if (kind != KIND_DRAFT || deletedMs != null) return null
         val date = DiaryDates.parseDate(diaryDate) ?: return null
+        val photos = imageDao.imagesOf(id)
         return Draft(
             id = id,
             draftOf = draftOf,
@@ -786,7 +800,8 @@ class RoomDiaryRepository(
             updatedMs = updatedMs,
             revision = revision,
             tags = tagDao.tagsOf(id),
-            images = imageDao.imagesOf(id).map { it.sha256 },
+            images = photos.map { it.sha256 },
+            placements = photos.map { ImagePlacement(it.offset16, it.caption) },
         )
     }
 
@@ -842,6 +857,7 @@ class RoomDiaryRepository(
     override suspend fun readingChapter(bookId: String, ordinal: Int): ReadingChapter? = db.withTransaction {
         val chapter = documents.chapterDocument(bookId, ordinal) ?: return@withTransaction null
         val date = DiaryDates.parseDate(chapter.diaryDate) ?: return@withTransaction null
+        val photos = imageDao.imagesOf(chapter.id)
         ReadingChapter(
             id = chapter.id,
             ordinal = chapter.ordinal ?: return@withTransaction null,
@@ -849,7 +865,8 @@ class RoomDiaryRepository(
             body = chapter.body,
             diaryDate = date,
             minute = chapter.minute,
-            images = imageDao.imagesOf(chapter.id).map { it.sha256 },
+            images = photos.map { it.sha256 },
+            placements = photos.map { ImagePlacement(it.offset16, it.caption) },
         )
     }
 
