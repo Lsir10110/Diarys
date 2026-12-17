@@ -29,7 +29,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             DiaryTheme {
                 CompositionLocalProvider(LocalAssetStore provides container.images) {
-                    DiaryNavHost(container.diaryRepository, container.clockProvider, container.editorSessions)
+                    DiaryNavHost(
+                        repository = container.diaryRepository,
+                        clockProvider = container.clockProvider,
+                        sessions = container.editorSessions,
+                        backupManager = container.backupManager,
+                        txtManager = container.txtManager,
+                    )
                 }
             }
         }

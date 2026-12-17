@@ -463,3 +463,31 @@ Debug、AndroidTest、Release 构建通过。JVM 44/44，含 5 项新增编解�
 | 临时文件生命周期 | 检查取消时释放临时库与图片。模拟启动残留目录并运行清理，保留活动任务与其他目录。验证失败后单独的对照库、图片引用及对照文件保持原状。 |
 
 本轮只验证归档层。没有接入系统文件选择器或写回正式库。未跑实体机、容量上限全尺寸文件、真实进程中断、磁盘满或异机恢复。T10–12 继续覆盖这些流程。
+
+## T10 数据管理、完整备份导出/校验与 TXT 交换
+
+2026-12-17，基于 T09 的 18381a0。使用隔离的 API 26 和 API 36 x86_64 模拟器与合成数据。无新增运行时权限，Room 仍为 v2，新增 DataStore 偏好只保存最近一次成功校验时间。第一次构建时本机 Gradle 缓存缺少 `androidx.exifinterface:exifinterface:1.4.2`，联网解析后完成构建；之后可在 `android-app` 目录按下列命令复现。
+
+### 复现与结果
+
+在仓库根目录执行 `python docs/tools/check.py`，数据契约 5/5 通过（Windows 无系统 Python 时使用之前记录的内置解释器也可以）。进入 android-app 后执行：
+
+~~~powershell
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+.\gradlew.bat :app:connectedDebugAndroidTest
+~~~
+
+Debug、AndroidTest、Release 构建通过。JVM 52/52，Lint 0 错误、8 条既有警告（依赖版本提示 6、`mipmap-anydpi-v26` 1、既有 `paper_grain` 1）。API 26 和 API 36 全套各通过 74/74，其中 T10 新增 Android 测试 11 项（BackupManagerTest 6、TxtManagerTest 5）及 JVM TextExchangeTest 8 项。测试前确认空白设备；EmptyHomeTest 会清空调试库。API 36 首轮带窗口模拟器在 ReviewFlowTest 期间进程退出，改用无窗口参数从头完整运行；API 26 启用同一测试轮次也通过 74/74。
+
+| 场景 | 结果 |
+|---|---|
+| A19 完整备份导出与回读校验 | BackupManagerTest 覆盖新建目标写出、重新打开校验、`lastVerifiedMs` 更新、空目标、校验失败保留目标。API 36 手动通过系统文件选择器把 439 B 空库备份保存到 Downloads（默认名 `Diary-20261217-102240.zip`），页面显示“备份已导出并完成回读校验”，并显示使用中/回收站/草稿/图片计数。 |
+| A21 取消、空间和失败清理 | BackupManagerTest 验证编辑会话未落盘时返回 `EDITOR_PENDING`、目标被删除、维护状态结束并通知编辑器恢复；空间预检失败映射为 `SPACE` 并删除本次新目标；取消写出后无残缺文件；维护期间新编辑器会话被拒绝。导出维护锁覆盖记录与媒体写出，回读校验前释放。 |
+| A22 TXT 导入导出 | TxtManagerTest 覆盖 UTF-8 BOM、CRLF 规范化、非法编码/空文件/超过 256 KiB/超过 50,000 字拒绝且不写库、文件名转合法标题或留空、同名两次生成两份独立草稿、只含正文导出 LF/UTF-8 无 BOM、空正文返回 Empty、失败删除本次目标。API 36 手动将 26 B 的 `t10_import.txt` 导入为标题 `t10_import`、正文两行的草稿并完成成篇；详情页导出 `Entry-20261217-102925.txt`，实际 22 B，内容为 `山中笔记\n第二行`。 |
+| 数据管理界面 | API 36 手动进入“数据与备份”：显示日记数据库 156 kB、图片 0 张、备份范围说明和未校验提示；导出完整备份后显示成功摘要；用“校验备份文件”重新选择同一 ZIP 显示“校验通过：使用中 0 篇 · 回收站 0 篇 · 草稿 0 篇 · 图片 0 张”。导出/校验期间显示进度对话框和取消入口；详情页显示“导出正文”，编辑器在维护期间显示覆盖层（实现见 EditorScreen，未单独做手工并发验收）。 |
+
+证据路径（均在工作区忽略目录 `.work/`）：`t10_data.png`、`t10_export_done.png`、`t10_check.png`、`t10_import_editor.png`、`t10_txt_export.png`、`t10_connected_all2.log`、`t10_connected_api26.log`、`t10_connected_api36_final.log`、`t10_build_final.log`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+本轮验证的是模拟器、合成数据和系统 Downloads 选择器；未执行实体机、2 GiB/3 GiB 容量上限全尺寸文件、真实磁盘写满、导出期间进程强杀、云端 SAF 提供方错误、恢复写回正式库（T11）和跨设备恢复（T12）。`TxtManagerTest` 与数据管理界面使用 Fake/模拟数据；编辑器维护覆盖层尚未用真实编辑器会话并发手工复测。自动测试中的“取消”是协程取消，不等同于真实进程杀掉后的恢复验证。

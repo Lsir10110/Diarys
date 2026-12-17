@@ -214,6 +214,11 @@ class EditorViewModel(
                         return
                     }
                     lease = key
+                    sessions?.register(
+                        key = key,
+                        flush = { flushForMaintenance() },
+                        resume = { saveSignals.trySend(Unit) },
+                    )
                     applyDraft(ready, entryId != null && ready.restored && ready.draft.id != resumeId)
                 }
                 OpenDraftResult.NotFound -> _state.update {
@@ -472,6 +477,7 @@ class EditorViewModel(
         for (signal in saveSignals) {
             while (true) {
                 val st = _state.value
+                if (sessions?.maintenance?.value == true) break
                 if (st.loading || st.missing || st.completing || st.imageBusy || st.exitPrompt ||
                     st.exitNow || st.savedEntryId != null || sessionClosed || st.draftId == null
                 ) {
@@ -999,6 +1005,42 @@ class EditorViewModel(
         _state.update { it.copy(exitNow = false) }
     }
 
+    /** Starts/ends only through EditorSessions maintenance; never waits for composition to settle. */
+    internal suspend fun flushForMaintenance(): Boolean {
+        val initial = _state.value
+        if (initial.loading || initial.completing || initial.imageBusy || initial.waitingImages > 0 ||
+            initial.resumePrompt || initial.exitPrompt || initial.pickerRequested
+        ) return false
+        if (initial.missing || initial.savedEntryId != null || sessionClosed || initial.draftId == null) return true
+        if (titleState.composition != null || bodyState.composition != null) return false
+        return writeMutex.withLock {
+            repeat(3) {
+                val st = _state.value
+                if (sessionClosed || st.savedEntryId != null) return@withLock true
+                if (st.loading || st.completing || st.imageBusy || st.waitingImages > 0 ||
+                    st.resumePrompt || st.exitPrompt || st.pickerRequested
+                ) return@withLock false
+                if (st.missing || st.draftId == null) return@withLock st.missing
+                val observed = observed()
+                if (observed.titleComposing || observed.bodyComposing) return@withLock false
+                val parsed = parseSnapshot(observed)
+                if (parsed is SnapshotParse.Invalid) return@withLock false
+                val snapshot = (parsed as SnapshotParse.Ok).snapshot
+                val seq = changeSeq
+                if (snapshot == savedSnapshot && seq <= ackedSeq) return@withLock true
+                _state.update { it.copy(saving = true) }
+                val ok = try {
+                    performFlushLocked(st.draftId, snapshot, seq)
+                } finally {
+                    _state.update { it.copy(saving = false) }
+                }
+                if (!ok) return@withLock false
+                if (snapshot == savedSnapshot && changeSeq <= ackedSeq) return@withLock true
+            }
+            false
+        }
+    }
+
     fun onStop() {
         val st = _state.value
         if (sessionClosed || st.imageBusy || st.completing || st.loading || st.missing ||
@@ -1089,7 +1131,61 @@ class EditorViewModel(
 class EditorSessions {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val active = mutableSetOf<String>()
+    private val _maintenance = MutableStateFlow(false)
+    val maintenance: StateFlow<Boolean> = _maintenance.asStateFlow()
+    private val participants = mutableMapOf<String, Participant>()
+    private val maintenanceMutex = Mutex()
+    private var maintenanceActive = false
 
-    @Synchronized fun acquire(key: String): Boolean = active.add(key)
-    @Synchronized fun release(key: String) { active.remove(key) }
+    private class Participant(
+        val flush: suspend () -> Boolean,
+        val resume: () -> Unit,
+    )
+
+    @Synchronized fun acquire(key: String): Boolean {
+        if (maintenanceActive) return false
+        return active.add(key)
+    }
+
+    @Synchronized fun release(key: String) {
+        active.remove(key)
+        participants.remove(key)
+    }
+
+    @Synchronized fun register(key: String, flush: suspend () -> Boolean, resume: () -> Unit) {
+        participants[key] = Participant(flush, resume)
+    }
+
+    suspend fun beginMaintenance(): Boolean = maintenanceMutex.withLock {
+        synchronized(this) {
+            if (maintenanceActive) return@withLock false
+            maintenanceActive = true
+            _maintenance.value = true
+        }
+        true
+    }
+
+    suspend fun flushAll(): Boolean {
+        val snapshot = synchronized(this) { participants.values.toList() }
+        for (participant in snapshot) {
+            val ok = try {
+                participant.flush()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    suspend fun endMaintenance() = maintenanceMutex.withLock {
+        val snapshot = synchronized(this) {
+            maintenanceActive = false
+            _maintenance.value = false
+            participants.values.toList()
+        }
+        snapshot.forEach { it.resume() }
+    }
 }

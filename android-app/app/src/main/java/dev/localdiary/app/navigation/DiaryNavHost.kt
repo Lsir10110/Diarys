@@ -8,7 +8,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.localdiary.app.core.ClockProvider
+import dev.localdiary.app.data.backup.BackupManager
+import dev.localdiary.app.data.backup.TxtManager
 import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.feature.data.DataManagementRoute
 import dev.localdiary.app.feature.editor.EditorSessions
 import dev.localdiary.app.BuildConfig
 import dev.localdiary.app.feature.detail.DetailRoute
@@ -24,6 +27,8 @@ fun DiaryNavHost(
     repository: DiaryRepository,
     clockProvider: ClockProvider,
     sessions: EditorSessions,
+    backupManager: BackupManager,
+    txtManager: TxtManager,
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
@@ -42,6 +47,16 @@ fun DiaryNavHost(
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
+                onOpenData = { navController.navigate(Routes.DATA) },
+            )
+        }
+        composable(Routes.DATA) {
+            DataManagementRoute(
+                backupManager = backupManager,
+                txtManager = txtManager,
+                clockProvider = clockProvider,
+                onBack = { navController.popBackStack() },
+                onOpenDraft = { draftId -> navController.navigate(Routes.editor(draftId = draftId)) },
             )
         }
         composable(Routes.SEARCH) {
@@ -73,6 +88,7 @@ fun DiaryNavHost(
             val entryId = backStackEntry.arguments?.getString("entryId").orEmpty()
             DetailRoute(
                 repository = repository,
+                txtManager = txtManager,
                 entryId = entryId,
                 onBack = { navController.popBackStack() },
                 onEdit = {

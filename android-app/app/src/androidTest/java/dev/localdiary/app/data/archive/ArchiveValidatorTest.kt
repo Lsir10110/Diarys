@@ -188,7 +188,7 @@ class ArchiveValidatorTest {
             val media = File(dir, imageName.substringAfter('/'))
             media.writeBytes(ByteArray(media.length().toInt()))
             try {
-                writer.writeLocked(db, original.exportedMs, { media }) { ByteArrayOutputStream() }
+                writer.writeLocked(db, original.exportedMs, { media }, { ByteArrayOutputStream() })
                 fail("changed image was accepted")
             } catch (e: ArchiveRejected) {
                 assertEquals(ArchiveIssue.HASH, e.issue)

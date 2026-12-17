@@ -2,6 +2,12 @@ package dev.localdiary.app.feature.detail
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.localdiary.app.data.backup.TxtExportResult
+import dev.localdiary.app.data.backup.TxtManager
+import kotlinx.coroutines.launch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +70,7 @@ import dev.localdiary.app.ui.theme.InkType
 @Composable
 fun DetailRoute(
     repository: DiaryRepository,
+    txtManager: TxtManager,
     entryId: String,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
@@ -76,7 +83,31 @@ fun DetailRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
     var pending by remember { mutableStateOf<Entry?>(null) }
+    var exporting by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        val body = state.entry?.body
+        if (uri != null && body != null) {
+            exporting = true
+            scope.launch {
+                val result = txtManager.export(uri, body)
+                exporting = false
+                val message = when (result) {
+                    TxtExportResult.Success -> R.string.txt_export_success
+                    TxtExportResult.Empty -> R.string.txt_export_empty
+                    is TxtExportResult.Failed -> if (result.partialDeleteFailed) {
+                        R.string.txt_export_failed_partial
+                    } else {
+                        R.string.txt_export_failed
+                    }
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val result = state.moveResult
     BackHandler(state.moving) { }
     LaunchedEffect(result) {
@@ -128,6 +159,8 @@ fun DetailRoute(
         onEdit = onEdit,
         onRetry = { viewModel.refresh() },
         onFavorite = viewModel::toggleFavorite,
+        onExport = { exportLauncher.launch(txtManager.defaultEntryName()) },
+        exporting = exporting,
         modifier = modifier,
     )
 }
@@ -140,6 +173,8 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = {},
     onFavorite: () -> Unit = {},
+    onExport: () -> Unit = {},
+    exporting: Boolean = false,
     onTrash: (Entry) -> Unit,
 ) {
     val colors = Ink.colors
@@ -166,6 +201,16 @@ fun DetailScreen(
             onBack = onBack,
             actions = {
                 if (entry != null && !state.error) {
+                    TextButton(
+                        onClick = onExport,
+                        enabled = !exporting && entry.body.isNotEmpty() && !state.moving && !state.savingFavorite,
+                    ) {
+                        Text(
+                            stringResource(if (exporting) R.string.txt_exporting else R.string.txt_export_action),
+                            style = InkType.chip,
+                            color = colors.primary,
+                        )
+                    }
                     IconButton(onClick = onFavorite, enabled = !state.savingFavorite && !state.moving) {
                         Icon(
                             painterResource(if (entry.favorite) R.drawable.ic_heart_filled else R.drawable.ic_heart),
@@ -245,6 +290,14 @@ private fun DetailContent(
     val colors = Ink.colors
     Column(modifier = modifier.fillMaxSize()) {
         EntryBody(entry, Modifier.weight(1f))
+        if (entry.body.isEmpty()) {
+            Text(
+                stringResource(R.string.txt_export_empty),
+                Modifier.padding(horizontal = InkDimens.pagePadding()),
+                style = InkType.chip,
+                color = colors.muted,
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = InkDimens.pagePadding(), vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

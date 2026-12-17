@@ -8,6 +8,7 @@ object Routes {
     const val TRASH = "trash"
     const val DRAFTS = "drafts"
     const val TURN_LAB = "turn_lab"
+    const val DATA = "data"
     const val DETAIL = "detail/{entryId}"
     const val EDITOR = "editor?entryId={entryId}&draftId={draftId}&date={date}"
 

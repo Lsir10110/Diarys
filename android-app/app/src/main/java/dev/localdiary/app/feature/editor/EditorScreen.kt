@@ -1,8 +1,12 @@
 package dev.localdiary.app.feature.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.IconButton
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.MutableStateFlow
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.ui.components.DiaryPhotos
 import androidx.annotation.StringRes
@@ -106,6 +110,8 @@ fun EditorRoute(
         ),
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val maintenanceFlow = remember(sessions) { sessions?.maintenance ?: MutableStateFlow(false) }
+    val maintenance by maintenanceFlow.collectAsStateWithLifecycle()
     PhotoPicker(state, viewModel)
     var navigated by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.savedEntryId) {
@@ -129,34 +135,60 @@ fun EditorRoute(
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onStop() }
-    EditorScreen(
-        state = state,
-        clockProvider = clockProvider,
-        titleState = viewModel.titleState,
-        bodyState = viewModel.bodyState,
-        titleInputTransformation = viewModel.titleInputTransformation,
-        bodyInputTransformation = viewModel.bodyInputTransformation,
-        onMetadata = viewModel::onMetadataChange,
-        onPick = viewModel::requestPicker,
-        onMove = viewModel::moveImage,
-        onRemove = viewModel::removeImage,
-        onDateChange = viewModel::onDateChange,
-        onTimeChange = viewModel::onTimeChange,
-        onComplete = viewModel::complete,
-        onRequestExit = viewModel::requestExit,
-        onDismissExitPrompt = viewModel::dismissExitPrompt,
-        onKeepDraft = viewModel::keepDraftAndExit,
-        onDiscardAndExit = viewModel::discardAndExit,
-        onDismissConflict = viewModel::dismissConflict,
-        onSaveAsNew = viewModel::saveAsNewFromConflict,
-        onViewOriginal = viewModel::viewOriginalFromConflict,
-        onBack = onBack,
-        onRetry = viewModel::retryLoad,
-        onRetrySave = viewModel::retrySave,
-        onContinueExisting = viewModel::continueExisting,
-        onDiscardExisting = viewModel::discardExisting,
-        modifier = modifier,
-    )
+    Box(modifier = modifier.fillMaxSize()) {
+        EditorScreen(
+            state = state,
+            clockProvider = clockProvider,
+            titleState = viewModel.titleState,
+            bodyState = viewModel.bodyState,
+            titleInputTransformation = viewModel.titleInputTransformation,
+            bodyInputTransformation = viewModel.bodyInputTransformation,
+            onMetadata = viewModel::onMetadataChange,
+            onPick = viewModel::requestPicker,
+            onMove = viewModel::moveImage,
+            onRemove = viewModel::removeImage,
+            onDateChange = viewModel::onDateChange,
+            onTimeChange = viewModel::onTimeChange,
+            onComplete = viewModel::complete,
+            onRequestExit = viewModel::requestExit,
+            onDismissExitPrompt = viewModel::dismissExitPrompt,
+            onKeepDraft = viewModel::keepDraftAndExit,
+            onDiscardAndExit = viewModel::discardAndExit,
+            onDismissConflict = viewModel::dismissConflict,
+            onSaveAsNew = viewModel::saveAsNewFromConflict,
+            onViewOriginal = viewModel::viewOriginalFromConflict,
+            onBack = onBack,
+            onRetry = viewModel::retryLoad,
+            onRetrySave = viewModel::retrySave,
+            onContinueExisting = viewModel::continueExisting,
+            onDiscardExisting = viewModel::discardExisting,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (maintenance) {
+            Surface(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                color = Color.Black.copy(alpha = 0.45f),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Ink.colors.background, strokeWidth = 2.dp)
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            stringResource(R.string.backup_paused_for_maintenance),
+                            style = InkType.emptyBody,
+                            color = Ink.colors.background,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

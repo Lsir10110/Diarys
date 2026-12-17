@@ -2,6 +2,11 @@ package dev.localdiary.app
 
 import android.app.Application
 import dev.localdiary.app.data.archive.ArchiveJobs
+import dev.localdiary.app.data.backup.BackupManager
+import dev.localdiary.app.data.backup.BackupPreferences
+import dev.localdiary.app.data.backup.ContentResolverDocuments
+import dev.localdiary.app.data.backup.DocumentAccess
+import dev.localdiary.app.data.backup.TxtManager
 import dev.localdiary.app.data.files.AssetStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,4 +65,18 @@ class AppContainer(
         writeGate = writeGate,
         store = images,
     )
+
+    val documents: DocumentAccess = ContentResolverDocuments(application.contentResolver)
+    val backupPreferences = BackupPreferences(application)
+    val backupManager = BackupManager(
+        context = application,
+        database = database,
+        clockProvider = clockProvider,
+        writeGate = writeGate,
+        images = images,
+        sessions = editorSessions,
+        preferences = backupPreferences,
+        documents = documents,
+    )
+    val txtManager = TxtManager(clockProvider, diaryRepository, documents)
 }

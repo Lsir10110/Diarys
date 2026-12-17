@@ -96,6 +96,7 @@ fun TimelineScreen(
     onOpenDrafts: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
+    onRestore: () -> Unit = {},
 ) {
     var today by remember(clockProvider) { mutableStateOf(clockProvider.today()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { today = clockProvider.today() }
@@ -108,14 +109,6 @@ fun TimelineScreen(
     }
     val colors = Ink.colors
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val pendingMessage = stringResource(R.string.home_pending_message)
-    val onPendingAction: () -> Unit = {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(pendingMessage)
-        }
-    }
     val listState = rememberLazyListState()
 
     BoxWithConstraints(
@@ -191,7 +184,7 @@ fun TimelineScreen(
                             }
                             EmptyGuide(
                                 onWriteFirst = onWrite,
-                                onRestore = onPendingAction,
+                                onRestore = onRestore,
                                 onOpenTurnLab = onOpenTurnLab,
                             )
                         }

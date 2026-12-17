@@ -63,4 +63,10 @@ interface ArchiveDao {
 
     @Query("SELECT count(*) FROM document WHERE kind='ENTRY' AND deleted_ms IS NULL")
     suspend fun activeCount(): Int
+
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM asset")
+    suspend fun assetBytes(): Long
+
+    @Query("SELECT count(*) FROM asset")
+    suspend fun assetCount(): Int
 }

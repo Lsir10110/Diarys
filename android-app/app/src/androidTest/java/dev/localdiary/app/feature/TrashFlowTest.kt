@@ -31,7 +31,7 @@ class TrashFlowTest {
             if (draft) db.documentDao().insert(testDraft("draft", "source"))
         }
         val sessions = EditorSessions()
-        ui.setContent { DiaryTheme { DiaryNavHost(repository, clock, sessions) } }
+        ui.setContent { DiaryTheme { DiaryNavHost(repository, clock, sessions, testBackupManager(context, db, clock, sessions), testTxtManager(context, clock, repository)) } }
     }
 
     private fun waitFor(matcher: SemanticsMatcher) {

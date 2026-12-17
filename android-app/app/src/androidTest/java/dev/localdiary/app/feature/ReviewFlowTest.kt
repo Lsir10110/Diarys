@@ -38,7 +38,7 @@ class ReviewFlowTest {
             })
         }
         val sessions = EditorSessions()
-        ui.setContent { DiaryTheme { DiaryNavHost(repository, clock, sessions) } }
+        ui.setContent { DiaryTheme { DiaryNavHost(repository, clock, sessions, testBackupManager(context, db, clock, sessions), testTxtManager(context, clock, repository)) } }
         waitFor(hasText("渡口164"))
     }
 

@@ -56,6 +56,7 @@ fun DiaryRoots(
     onOpenDrafts: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenTurnLab: () -> Unit,
+    onOpenData: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(Root.HOME) }
     val holder = rememberSaveableStateHolder()
@@ -75,11 +76,12 @@ fun DiaryRoots(
                             onSearch = onSearch, onFavorites = { tab = Root.FAVORITES },
                             onOpenTrash = onOpenTrash,
                             onOpenDrafts = onOpenDrafts, onOpenTurnLab = onOpenTurnLab,
+                            onRestore = onOpenData,
                         )
                     }
                     Root.CALENDAR -> CalendarRoute(repository, clockProvider, onOpenEntry, onWrite)
                     Root.FAVORITES -> ResultsRoute(repository, favorites = true, onOpen = onOpenEntry)
-                    Root.ME -> PersonalPage(onOpenDrafts, { tab = Root.FAVORITES }, onSearch, onOpenTrash)
+                    Root.ME -> PersonalPage(onOpenDrafts, { tab = Root.FAVORITES }, onSearch, onOpenTrash, onOpenData)
                     Root.WRITE -> Unit
                 }
             }
@@ -118,7 +120,7 @@ fun DiaryRoots(
 }
 
 @Composable
-private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -> Unit, trash: () -> Unit) {
+private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -> Unit, trash: () -> Unit, data: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(InkDimens.pagePadding())) {
         Text(stringResource(R.string.my_diary), style = InkType.wordmark, color = Ink.colors.ink)
         Spacer(Modifier.height(12.dp))
@@ -138,6 +140,7 @@ private fun PersonalPage(drafts: () -> Unit, favorites: () -> Unit, search: () -
         Link(R.drawable.ic_heart, R.string.favorites, favorites)
         Link(R.drawable.ic_search, R.string.search, search)
         Link(R.drawable.ic_trash, R.string.trash_title, trash)
+        Link(R.drawable.ic_book, R.string.data_title, data)
     }
 }
 

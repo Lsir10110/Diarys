@@ -17,6 +17,8 @@ internal class ArchiveWriter(private val context: Context) {
         exportedMs: Long,
         original: (String) -> File,
         openNewOutput: () -> OutputStream,
+        onPreflight: suspend (ArchiveExportBudget) -> Unit = {},
+        onProgress: suspend (ArchiveWriteProgress) -> Unit = {},
     ): ManifestV1 = ArchiveJobs.use(context) { dir ->
         val records = File(dir, "records.ndjson")
         val manifest = records.outputStream().buffered().use {
@@ -24,14 +26,17 @@ internal class ArchiveWriter(private val context: Context) {
         }
         val header = manifest.encode()
         var total = manifest.recordsBytes + header.size
+        var assetBytes = 0L
         db.eachAsset {
+            assetBytes += it.bytes
             total += it.bytes
             verify(total <= ArchiveLimits.TOTAL, ArchiveIssue.LIMIT)
             verify(original(it.sha256).length() == it.bytes, ArchiveIssue.IMAGE)
         }
         currentCoroutineContext().ensureActive()
+        onPreflight(ArchiveExportBudget(manifest.recordsBytes, assetBytes, total))
         openNewOutput().buffered().use { sink ->
-            writeZip(db, sink, header, records, manifest, original)
+            writeZip(db, sink, header, records, manifest, original, total, onProgress)
         }
         manifest
     }
@@ -43,16 +48,27 @@ internal class ArchiveWriter(private val context: Context) {
         records: File,
         manifest: ManifestV1,
         original: (String) -> File,
+        total: Long,
+        onProgress: suspend (ArchiveWriteProgress) -> Unit,
     ) {
         ZipOutputStream(LimitedOutput(sink)).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.json"))
             zip.write(header)
             zip.closeEntry()
+            var progressDone = header.size.toLong()
+            onProgress(ArchiveWriteProgress(ArchiveWritePhase.RECORDS, progressDone, total))
             val buffer = ByteArray(65536)
-            suspend fun copy(name: String, file: File, expected: Long, hash: String) {
+            suspend fun copy(
+                name: String,
+                file: File,
+                expected: Long,
+                hash: String,
+                phase: ArchiveWritePhase,
+            ) {
                 zip.putNextEntry(ZipEntry(name))
                 val digest = MessageDigest.getInstance("SHA-256")
                 var size = 0L
+                var lastReport = 0L
                 file.inputStream().use { input ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
@@ -62,13 +78,33 @@ internal class ArchiveWriter(private val context: Context) {
                         verify(size <= expected, ArchiveIssue.HASH)
                         digest.update(buffer, 0, n)
                         zip.write(buffer, 0, n)
+                        if (size - lastReport >= 256 * 1024) {
+                            lastReport = size
+                            onProgress(ArchiveWriteProgress(phase, progressDone + size, total))
+                        }
                     }
                 }
                 verify(size == expected && digest.hex() == hash, ArchiveIssue.HASH)
                 zip.closeEntry()
+                progressDone += expected
+                onProgress(ArchiveWriteProgress(phase, progressDone, total))
             }
-            copy("records.ndjson", records, manifest.recordsBytes, manifest.recordsSha256)
-            db.eachAsset { copy("assets/" + it.sha256, original(it.sha256), it.bytes, it.sha256) }
+            copy(
+                "records.ndjson",
+                records,
+                manifest.recordsBytes,
+                manifest.recordsSha256,
+                ArchiveWritePhase.RECORDS,
+            )
+            db.eachAsset {
+                copy(
+                    "assets/" + it.sha256,
+                    original(it.sha256),
+                    it.bytes,
+                    it.sha256,
+                    ArchiveWritePhase.ASSETS,
+                )
+            }
         }
     }
 
