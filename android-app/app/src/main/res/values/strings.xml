@@ -241,4 +241,17 @@
     <string name="txt_export_empty">正文为空，无法导出 TXT。</string>
     <string name="txt_export_success">正文已导出为 TXT。</string>
     <string name="txt_export_failed">导出 TXT 失败，请重试。</string>
-    <string name="txt_export_failed_partial">导出 TXT 失败，且未能删除不完整的目标文件，请稍后手动移除。</string></resources>
+    <string name="txt_export_failed_partial">导出 TXT 失败，且未能删除不完整的目标文件，请稍后手动移除。</string>    <string name="data_restore_heading">从备份恢复</string>
+    <string name="data_restore_explain">仅在本机没有任何日记、草稿、回收站内容、书籍或图片，且没有编辑会话时允许恢复。已有数据不会被覆盖或合并。设置保留本机偏好。</string>
+    <string name="data_restore_backup">从备份恢复</string>
+    <string name="data_restore_preview_title">确认恢复备份</string>
+    <string name="data_restore_preview_summary">备份时间：%1$s\n使用中 %2$d 篇 · 回收站 %3$d 篇 · 草稿 %4$d 篇\n图片 %5$d 张 · 书籍 %6$d 本\n文件大小：%7$s</string>
+    <string name="data_restore_preview_note">确认后会先校验备份，再在空库中恢复。提交开始后不可取消；提交前取消不会改动本机数据。</string>
+    <string name="data_restore_confirm">确认恢复</string>
+    <string name="data_restore_blocked">未恢复，现有数据已保留。备份内容：使用中 %1$d 篇 · 回收站 %2$d 篇 · 草稿 %3$d 篇 · 图片 %4$d 张 · 书籍 %5$d 本。%6$s</string>
+    <string name="data_restore_failed">恢复失败：%1$s</string>
+    <string name="data_restore_success">恢复完成：使用中 %1$d 篇 · 回收站 %2$d 篇 · 草稿 %3$d 篇 · 图片 %4$d 张 · 书籍 %5$d 本</string>
+    <string name="data_restore_do_not_close">正在提交恢复，请勿关闭页面或切到后台。</string>
+    <string name="data_phase_restoring">正在恢复数据…</string>
+    <string name="data_error_not_empty">本机已有日记数据，不能覆盖或合并；现有数据已保留。</string>
+    <string name="data_restore_error_editor_busy">正在编辑，请先完成或退出编辑后再恢复。</string></resources>

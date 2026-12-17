@@ -97,6 +97,8 @@ fun TimelineScreen(
     onOpenTrash: () -> Unit = {},
     onOpenTurnLab: () -> Unit = {},
     onRestore: () -> Unit = {},
+    restoreMessage: String? = null,
+    onRestoreMessageShown: () -> Unit = {},
 ) {
     var today by remember(clockProvider) { mutableStateOf(clockProvider.today()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { today = clockProvider.today() }
@@ -110,6 +112,11 @@ fun TimelineScreen(
     val colors = Ink.colors
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    LaunchedEffect(restoreMessage) {
+        val message = restoreMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        onRestoreMessageShown()
+    }
 
     BoxWithConstraints(
         modifier = modifier

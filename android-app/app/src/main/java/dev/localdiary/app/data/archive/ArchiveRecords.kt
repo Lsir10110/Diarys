@@ -25,6 +25,8 @@ internal suspend fun <T> pages(next: suspend (T?) -> List<T>, consume: suspend (
 internal suspend fun DiaryDb.eachAsset(consume: suspend (AssetEntity) -> Unit) =
     pages({ archiveDao().assets(it?.sha256.orEmpty()) }, consume)
 
+internal class TargetNotEmptyException : java.io.IOException("target not empty")
+
 internal object ArchiveRecords {
     /** Caller keeps WriteGate for the entire snapshot including media, or supplies an isolated DB. */
     suspend fun writeLocked(db: DiaryDb, output: OutputStream, exportedMs: Long) = withContext(Dispatchers.IO) {
@@ -48,6 +50,53 @@ internal object ArchiveRecords {
             temp.withTransaction {
                 RecordStream(manifest.exportedMs).read(input, manifest) { it.insert(temp) }
                 audit(temp)
+            }
+        } catch (_: SQLiteConstraintException) {
+            throw ArchiveRejected(ArchiveIssue.RELATION)
+        }
+    }
+
+    suspend fun counts(db: DiaryDb): Map<String, Int> {
+        val dao = db.archiveDao()
+        return mapOf(
+            Table.BOOK.wireName to dao.bookCount(),
+            Table.ASSET.wireName to dao.assetCount(),
+            Table.DOCUMENT.wireName to dao.documentCount(),
+            Table.TAG.wireName to dao.tagCount(),
+            Table.IMAGE.wireName to dao.imageCount(),
+            Table.ANCHOR.wireName to dao.anchorCount(),
+        )
+    }
+
+    suspend fun isEmpty(db: DiaryDb): Boolean = counts(db).values.all { it == 0 }
+
+    /** Restore a validated staging database into an empty target in one transaction. */
+    suspend fun copyToEmptyLocked(
+        source: DiaryDb,
+        target: DiaryDb,
+        expected: ManifestV1,
+        afterTable: suspend (Table) -> Unit = {},
+    ) {
+        try {
+            target.withTransaction {
+                if (!isEmpty(target)) throw TargetNotEmptyException()
+                val s = source.archiveDao()
+                pages<BookEntity>({ s.books(it?.id.orEmpty()) }) { target.bookDao().insert(it) }
+                afterTable(Table.BOOK)
+                pages<AssetEntity>({ s.assets(it?.sha256.orEmpty()) }) { target.assetDao().insert(it) }
+                afterTable(Table.ASSET)
+                for (kind in documentKinds) {
+                    pages<DocumentEntity>({ s.documents(kind, it?.id.orEmpty()) }) { target.documentDao().insert(it) }
+                }
+                afterTable(Table.DOCUMENT)
+                pages<DocumentTagEntity>({ s.tags(it?.documentId.orEmpty(), it?.tag.orEmpty()) }) { target.documentTagDao().insert(it) }
+                afterTable(Table.TAG)
+                pages<DocumentImageEntity>({ s.images(it?.documentId.orEmpty(), it?.position ?: -1) }) { target.documentImageDao().insert(it) }
+                afterTable(Table.IMAGE)
+                pages<AnchorEntity>({ s.anchors(it?.bookId.orEmpty(), it?.kind.orEmpty()) }) { target.anchorDao().insert(it) }
+                afterTable(Table.ANCHOR)
+                audit(target)
+                verify(counts(target) == expected.counts, ArchiveIssue.RELATION)
             }
         } catch (_: SQLiteConstraintException) {
             throw ArchiveRejected(ArchiveIssue.RELATION)

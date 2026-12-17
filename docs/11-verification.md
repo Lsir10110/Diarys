@@ -491,3 +491,32 @@ Debug、AndroidTest、Release 构建通过。JVM 52/52，Lint 0 错误、8 条�
 ### 未验证项
 
 本轮验证的是模拟器、合成数据和系统 Downloads 选择器；未执行实体机、2 GiB/3 GiB 容量上限全尺寸文件、真实磁盘写满、导出期间进程强杀、云端 SAF 提供方错误、恢复写回正式库（T11）和跨设备恢复（T12）。`TxtManagerTest` 与数据管理界面使用 Fake/模拟数据；编辑器维护覆盖层尚未用真实编辑器会话并发手工复测。自动测试中的“取消”是协程取消，不等同于真实进程杀掉后的恢复验证。
+
+## T11 空库恢复与失败回滚
+
+2026-12-17，基于 T10 的 ba12e09。使用 API 26、API 31 与 API 36 x86_64 模拟器及合成数据，无新增依赖，Room 仍为 v2。沿用 T09/T10 的离线 Gradle 与指定设备安装测试方式；运行全套前须确认空白测试设备（EmptyHomeTest 会清空调试库）。
+
+### 复现与结果
+
+在仓库根目录运行 `python docs/tools/check.py`，通过 5/5。在 android-app 目录执行下列命令。
+
+~~~powershell
+.\gradlew.bat --offline :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+.\gradlew.bat --offline :app:connectedDebugAndroidTest
+# 只跑恢复相关测试（按实际设备序列号替换）
+.\gradlew.bat --offline :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.data.backup.RestoreManagerTest,dev.localdiary.app.feature.data.DataManagementRestoreScreenTest
+~~~
+
+Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用例），Lint 0 错误、8 条既有警告、1 条提示。API 26、API 31 全套各通过 87/87（T10 74 项 + RestoreManagerTest 10 项 + DataManagementRestoreScreenTest 3 项）。API 36 定向恢复测试 13/13 通过；API 36 全套在 71/87 后于 ReviewFlowTest 期间模拟器进程退出，重启（含 `-wipe-data`、无窗口参数）重试仍未完成，未计为通过。API 26/31 的 87/87 取得于给 ReviewFlowTest 增加输入等待之前；此后该测试文件只重新编译，未重跑全量。T09/T10 已记录 API 36 在 ReviewFlowTest 期间模拟器进程退出的同类环境问题。
+
+| 场景 | 结果 |
+|---|---|
+| A19、A23 空库恢复与计数 | RestoreManagerTest 在隔离磁盘库恢复有效样包后逐表核对六表记录、草稿、回收站、书籍、锚点和图片文件，`RestorePreview.summary` 返回使用中 2 篇、回收站 1 篇、草稿 2 篇、图片 1 张、书籍 1 本；第二次向非空库恢复返回 NOT_EMPTY 且目标库和文件不变。API 36 手动清空调试数据后通过系统 DocumentsUI 选择 valid-v1.zip，确认弹窗显示备份时间 2026-12-15 20:00 与相同计数（4.7 kB），确认后返回首页，时间线出现“同一分钟的另一个日记。”与“江边散步”，封面与书籍数据可读。 |
+| A21 失败与回滚 | RestoreManagerTest 覆盖空间不足、图片散列/解码失败、目标图片同名不同内容、图片移动失败、数据库事务失败（图片移动后注入 onBeforeDatabaseSwap）等：图片移动失败会删除本次已移动文件并保留原有有效图片；数据库失败后回滚、删除本次新建图片，原库仍可打开，维护状态释放。提交成功后的失败不再删除已提交图片（`committed` 标记）。 |
+| 恢复界面 | DataManagementRestoreScreenTest 3 项验证预览确认/取消路径、恢复中不可取消且显示保持前台提示、非空目标显示 `data_error_not_empty`。API 36 手动走通“数据与备份→从备份恢复→选择 ZIP→确认恢复→首页”；恢复成功 Snackbar 计数提示已由 NavHost→DiaryRoots→TimelineScreen 接线，但截图时提示已消失，未留存画面证据。 |
+
+证据路径（均在工作区忽略目录 `.work/`）：`t11_targeted_tests.log`、`t11_restore_test.log`、`t11_connected_all.log`、`t11_connected_api36.log`、`t11_build_lint.log`、`t11_review_test.log`；截图 `t11_data_open.png`、`t11_picker.png`、`t11_preview.png`、`t11_restored_home.png`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+本轮只验证模拟器、合成数据和系统 Downloads 选择器；未执行实体机、2 GiB/3 GiB 容量上限全尺寸文件、真实磁盘写满、恢复过程中强杀进程、云端/第三方 SAF 提供方、恢复成功计数 Snackbar 的画面证据、跨设备恢复（T12）。API 36 全套受 ReviewFlowTest 期间模拟器退出影响，仍未完成完整轮次；该失败的测试侧等待修改尚未在 API 26/31 复跑验证。

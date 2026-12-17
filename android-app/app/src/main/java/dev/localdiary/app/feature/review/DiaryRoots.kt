@@ -57,6 +57,8 @@ fun DiaryRoots(
     onOpenTrash: () -> Unit,
     onOpenTurnLab: () -> Unit,
     onOpenData: () -> Unit,
+    restoreMessage: String? = null,
+    onRestoreMessageShown: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Root.HOME) }
     val holder = rememberSaveableStateHolder()
@@ -77,6 +79,8 @@ fun DiaryRoots(
                             onOpenTrash = onOpenTrash,
                             onOpenDrafts = onOpenDrafts, onOpenTurnLab = onOpenTurnLab,
                             onRestore = onOpenData,
+                            restoreMessage = restoreMessage,
+                            onRestoreMessageShown = onRestoreMessageShown,
                         )
                     }
                     Root.CALENDAR -> CalendarRoute(repository, clockProvider, onOpenEntry, onWrite)

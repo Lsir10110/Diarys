@@ -1,13 +1,19 @@
 package dev.localdiary.app.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.localdiary.app.core.ClockProvider
+import dev.localdiary.app.R
 import dev.localdiary.app.data.backup.BackupManager
 import dev.localdiary.app.data.backup.TxtManager
 import dev.localdiary.app.data.repo.DiaryRepository
@@ -32,6 +38,8 @@ fun DiaryNavHost(
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
+    val resources = LocalResources.current
+    var homeMessage by remember { mutableStateOf<String?>(null) }
     NavHost(
         navController = navController,
         startDestination = Routes.HOME,
@@ -48,6 +56,8 @@ fun DiaryNavHost(
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
                 onOpenData = { navController.navigate(Routes.DATA) },
+                restoreMessage = homeMessage,
+                onRestoreMessageShown = { homeMessage = null },
             )
         }
         composable(Routes.DATA) {
@@ -57,6 +67,17 @@ fun DiaryNavHost(
                 clockProvider = clockProvider,
                 onBack = { navController.popBackStack() },
                 onOpenDraft = { draftId -> navController.navigate(Routes.editor(draftId = draftId)) },
+                onRestoreSuccess = { summary ->
+                    homeMessage = resources.getString(
+                        R.string.data_restore_success,
+                        summary.active,
+                        summary.trashed,
+                        summary.drafts,
+                        summary.images,
+                        summary.books,
+                    )
+                    navController.popBackStack(Routes.HOME, false)
+                },
             )
         }
         composable(Routes.SEARCH) {

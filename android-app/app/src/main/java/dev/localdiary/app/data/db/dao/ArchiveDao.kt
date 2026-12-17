@@ -69,4 +69,19 @@ interface ArchiveDao {
 
     @Query("SELECT count(*) FROM asset")
     suspend fun assetCount(): Int
+
+    @Query("SELECT count(*) FROM book")
+    suspend fun bookCount(): Int
+
+    @Query("SELECT count(*) FROM document")
+    suspend fun documentCount(): Int
+
+    @Query("SELECT count(*) FROM document_tag")
+    suspend fun tagCount(): Int
+
+    @Query("SELECT count(*) FROM document_image")
+    suspend fun imageCount(): Int
+
+    @Query("SELECT count(*) FROM anchor")
+    suspend fun anchorCount(): Int
 }

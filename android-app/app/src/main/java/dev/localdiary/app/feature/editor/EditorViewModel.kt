@@ -1147,6 +1147,8 @@ class EditorSessions {
         return active.add(key)
     }
 
+    @Synchronized fun hasActive(): Boolean = active.isNotEmpty()
+
     @Synchronized fun release(key: String) {
         active.remove(key)
         participants.remove(key)

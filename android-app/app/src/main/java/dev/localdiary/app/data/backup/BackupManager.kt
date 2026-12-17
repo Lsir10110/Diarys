@@ -10,17 +10,23 @@ import dev.localdiary.app.data.archive.ArchiveIssue
 import dev.localdiary.app.data.archive.ArchiveJobs
 import dev.localdiary.app.data.archive.ArchiveLimits
 import dev.localdiary.app.data.archive.ArchiveRejected
+import dev.localdiary.app.data.archive.ArchiveRecords
 import dev.localdiary.app.data.archive.ArchiveSummary
 import dev.localdiary.app.data.archive.ArchiveValidator
 import dev.localdiary.app.data.archive.ArchiveWritePhase
 import dev.localdiary.app.data.archive.ArchiveWriter
+import dev.localdiary.app.data.archive.eachAsset
+import dev.localdiary.app.data.archive.Table
+import dev.localdiary.app.data.archive.TargetNotEmptyException
 import dev.localdiary.app.data.db.DiaryDb
 import dev.localdiary.app.data.files.AssetStore
+import dev.localdiary.app.data.files.ImageRejected
 import dev.localdiary.app.feature.editor.EditorSessions
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -28,6 +34,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+internal class RestoreHooks {
+    var afterImagesMoved: Int? = null
+    var afterTableCopied: (suspend (Table) -> Unit)? = null
+}
 
 /**
  * Coordinates whole-database backup export/check. Export receives only a freshly created
@@ -52,6 +63,7 @@ class BackupManager(
 ) {
     private val writer = ArchiveWriter(context)
     private val validator = ArchiveValidator(context)
+    internal val restoreHooks = RestoreHooks()
 
     val lastVerifiedMs = preferences.lastVerifiedMs
 
@@ -171,6 +183,145 @@ class BackupManager(
         }
     }
 
+    suspend fun restoreBackup(
+        uri: Uri,
+        onProgress: suspend (BackupProgress) -> Unit,
+        onPreview: suspend (RestorePreview) -> Boolean,
+    ): RestoreBackupResult {
+        var previewSummary: BackupSummary? = null
+        var archiveBytes = 0L
+        onProgress(BackupProgress(BackupProgressPhase.CHECKING))
+        return try {
+            ArchiveJobs.use(context) { dir ->
+                val copy = File(dir, "restore.zip")
+                withContext(Dispatchers.IO) {
+                    documents.openInput(uri).use { input ->
+                        copy.outputStream().buffered().use { output ->
+                            copyLimited(input, output, ArchiveLimits.ZIP)
+                        }
+                    }
+                }
+                archiveBytes = copy.length()
+                validator.withStaged(copy) { summary, staged, root ->
+                    val backupSummary = summary.toBackupSummary()
+                    previewSummary = backupSummary
+                    val assetBytes = staged.archiveDao().assetBytes()
+                    val required = archiveBytes + assetBytes + summary.manifest.recordsBytes * 6 +
+                        64L * 1024 * 1024
+                    if (!hasSpace(required)) {
+                        return@withStaged RestoreBackupResult.Blocked(
+                            backupSummary,
+                            archiveBytes,
+                            BackupFailure.SPACE,
+                        )
+                    }
+                    if (sessions.maintenance.value || sessions.hasActive()) {
+                        return@withStaged RestoreBackupResult.Blocked(
+                            backupSummary,
+                            archiveBytes,
+                            BackupFailure.EDITOR_BUSY,
+                        )
+                    }
+                    if (!ArchiveRecords.isEmpty(database)) {
+                        return@withStaged RestoreBackupResult.Blocked(
+                            backupSummary,
+                            archiveBytes,
+                            BackupFailure.NOT_EMPTY,
+                        )
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val preview = RestorePreview(
+                        summary = backupSummary,
+                        archiveBytes = archiveBytes,
+                        previewId = UUID.randomUUID().toString(),
+                    )
+                    if (!onPreview(preview)) return@withStaged RestoreBackupResult.Cancelled
+                    commitRestore(summary, staged, root, preview, onProgress)
+                }
+            }
+        } catch (e: CancellationException) {
+            RestoreBackupResult.Cancelled
+        } catch (e: ArchiveRejected) {
+            RestoreBackupResult.Failed(mapIssue(e.issue))
+        } catch (e: ImageRejected) {
+            RestoreBackupResult.Failed(BackupFailure.IMAGE)
+        } catch (e: TargetNotEmptyException) {
+            val summary = previewSummary
+            if (summary == null) {
+                RestoreBackupResult.Failed(BackupFailure.RELATION)
+            } else {
+                RestoreBackupResult.Blocked(summary, archiveBytes, BackupFailure.NOT_EMPTY)
+            }
+        } catch (e: IOException) {
+            RestoreBackupResult.Failed(BackupFailure.IO)
+        } catch (e: SecurityException) {
+            RestoreBackupResult.Failed(BackupFailure.IO)
+        } catch (e: Exception) {
+            RestoreBackupResult.Failed(BackupFailure.UNKNOWN)
+        }
+    }
+
+    private suspend fun commitRestore(
+        summary: ArchiveSummary,
+        staged: DiaryDb,
+        root: File,
+        preview: RestorePreview,
+        onProgress: suspend (BackupProgress) -> Unit,
+    ): RestoreBackupResult {
+        if (!sessions.beginMaintenance()) {
+            return RestoreBackupResult.Blocked(preview.summary, preview.archiveBytes, BackupFailure.EDITOR_BUSY)
+        }
+        var maintenanceHeld = true
+        var committed = false
+        val createdFiles = mutableListOf<File>()
+        try {
+            if (sessions.hasActive()) {
+                return RestoreBackupResult.Blocked(preview.summary, preview.archiveBytes, BackupFailure.EDITOR_BUSY)
+            }
+            onProgress(BackupProgress(BackupProgressPhase.RESTORING))
+            val assetBytes = staged.archiveDao().assetBytes()
+            val required = preview.archiveBytes + assetBytes + summary.manifest.recordsBytes * 6 +
+                64L * 1024 * 1024
+            if (!hasSpace(required)) {
+                return RestoreBackupResult.Blocked(preview.summary, preview.archiveBytes, BackupFailure.SPACE)
+            }
+            withContext(NonCancellable) {
+                writeGate.withLock {
+                    if (!ArchiveRecords.isEmpty(database)) {
+                        throw TargetNotEmptyException()
+                    }
+                    var moved = 0
+                    staged.eachAsset { asset ->
+                        val created = images.promoteRestore(File(root, asset.sha256), asset)
+                        if (created != null) {
+                            createdFiles.add(created)
+                            moved += 1
+                            restoreHooks.afterImagesMoved?.let { limit ->
+                                if (moved >= limit) throw IOException("injected image failure")
+                            }
+                        }
+                    }
+                    ArchiveRecords.copyToEmptyLocked(staged, database, summary.manifest) { table ->
+                        restoreHooks.afterTableCopied?.invoke(table)
+                    }
+                }
+            }
+            committed = true
+            withContext(NonCancellable) { sessions.endMaintenance() }
+            maintenanceHeld = false
+            return RestoreBackupResult.Success(preview.summary)
+        } finally {
+            if (maintenanceHeld) {
+                withContext(NonCancellable) {
+                    if (!committed) {
+                        createdFiles.forEach { it.delete() }
+                    }
+                    sessions.endMaintenance()
+                }
+            }
+        }
+    }
+
     suspend fun usage(): BackupUsageInfo = withContext(Dispatchers.IO) {
         val dbFile = context.getDatabasePath(DiaryDb.NAME)
         val dbBytes = listOf(
@@ -197,6 +348,11 @@ class BackupManager(
         val available = runCatching { freeBytes() }.getOrNull() ?: return
         val required = budget.recordsBytes + 64L * 1024 * 1024 + budget.totalBytes
         if (available < required) throw BackupSpaceException()
+    }
+
+    private fun hasSpace(required: Long): Boolean {
+        val available = runCatching { freeBytes() }.getOrNull() ?: return true
+        return available >= required
     }
 
     private suspend fun verifyTarget(uri: Uri): TargetVerification = ArchiveJobs.use(context) { dir ->

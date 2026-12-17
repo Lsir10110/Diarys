@@ -67,6 +67,7 @@ fun DataManagementRoute(
     clockProvider: ClockProvider,
     onBack: () -> Unit,
     onOpenDraft: (String) -> Unit,
+    onRestoreSuccess: (BackupSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: DataManagementViewModel = viewModel(
@@ -82,23 +83,42 @@ fun DataManagementRoute(
     val importTxt = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? -> uri?.let(viewModel::importTxt) }
+    val restoreBackup = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? -> uri?.let(viewModel::restoreBackup) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onStop() }
-    BackHandler(enabled = state.job != null) { viewModel.cancel() }
+    BackHandler(enabled = state.job != null || state.restorePreview != null) {
+        if (state.restorePreview != null) viewModel.respondRestorePreview(false) else viewModel.cancel()
+    }
     LaunchedEffect(state.draftToOpen) {
         val id = state.draftToOpen ?: return@LaunchedEffect
         viewModel.consumeDraftToOpen()
         onOpenDraft(id)
     }
+    LaunchedEffect(state.restoreCompleted) {
+        val summary = state.restoreCompleted ?: return@LaunchedEffect
+        viewModel.consumeRestoreCompleted()
+        onRestoreSuccess(summary)
+    }
 
     DataManagementScreen(
         state = state,
         clockProvider = clockProvider,
-        onBack = { if (state.job != null) viewModel.cancel() else onBack() },
+        onBack = {
+            when {
+                state.restorePreview != null -> viewModel.respondRestorePreview(false)
+                state.job != null -> viewModel.cancel()
+                else -> onBack()
+            }
+        },
         onExportBackup = { exportBackup.launch(viewModel.defaultBackupName()) },
         onCheckBackup = { checkBackup.launch(arrayOf("application/zip", "application/octet-stream")) },
         onImportTxt = { importTxt.launch(arrayOf("text/plain", "text/*", "application/octet-stream")) },
+        onRestoreBackup = { restoreBackup.launch(arrayOf("application/zip", "application/octet-stream")) },
+        onConfirmRestore = { viewModel.respondRestorePreview(true) },
+        onCancelRestore = { viewModel.respondRestorePreview(false) },
         onCancel = viewModel::cancel,
         onDismissOutcome = viewModel::dismissOutcome,
         modifier = modifier,
@@ -113,6 +133,9 @@ fun DataManagementScreen(
     onExportBackup: () -> Unit,
     onCheckBackup: () -> Unit,
     onImportTxt: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onConfirmRestore: () -> Unit,
+    onCancelRestore: () -> Unit,
     onCancel: () -> Unit,
     onDismissOutcome: () -> Unit,
     modifier: Modifier = Modifier,
@@ -230,6 +253,27 @@ fun DataManagementScreen(
 
             Spacer(Modifier.height(26.dp))
             Text(
+                stringResource(R.string.data_restore_heading),
+                style = InkType.sectionHeading,
+                color = colors.ink,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.data_restore_explain),
+                style = InkType.emptyBody,
+                color = colors.muted,
+            )
+            Spacer(Modifier.height(14.dp))
+            DataActionButton(
+                text = stringResource(R.string.data_restore_backup),
+                primary = false,
+                enabled = !active,
+                onClick = onRestoreBackup,
+                testTag = "data_restore_backup",
+            )
+
+            Spacer(Modifier.height(26.dp))
+            Text(
                 stringResource(R.string.data_txt_heading),
                 style = InkType.sectionHeading,
                 color = colors.ink,
@@ -275,7 +319,7 @@ fun DataManagementScreen(
         }
     }
 
-    state.job?.let { job ->
+    state.job?.takeIf { state.restorePreview == null }?.let { job ->
         AlertDialog(
             onDismissRequest = {},
             containerColor = colors.background,
@@ -317,19 +361,79 @@ fun DataManagementScreen(
                         style = InkType.chip,
                         color = colors.muted,
                     )
+                    if (job.kind == DataJobKind.RESTORE && !job.cancelAllowed) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            stringResource(R.string.data_restore_do_not_close),
+                            style = InkType.chip,
+                            color = colors.accent,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = onCancel,
-                    enabled = !job.cancelRequested,
+                    enabled = job.cancelAllowed && !job.cancelRequested,
                 ) {
                     Text(
                         stringResource(
                             if (job.cancelRequested) R.string.data_cancelling else R.string.data_cancel,
                         ),
-                        color = if (job.cancelRequested) colors.muted else colors.accent,
+                        color = if (job.cancelRequested || !job.cancelAllowed) colors.muted else colors.accent,
                     )
+                }
+            },
+        )
+    }
+
+    state.restorePreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = onCancelRestore,
+            containerColor = colors.background,
+            modifier = Modifier.testTag("data_restore_preview"),
+            title = {
+                Text(
+                    stringResource(R.string.data_restore_preview_title),
+                    style = InkType.sectionHeading,
+                    color = colors.ink,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        stringResource(
+                            R.string.data_restore_preview_summary,
+                            dateTime.format(Instant.ofEpochMilli(preview.summary.exportedAtMs).atZone(zone)),
+                            preview.summary.active,
+                            preview.summary.trashed,
+                            preview.summary.drafts,
+                            preview.summary.images,
+                            preview.summary.books,
+                            Formatter.formatShortFileSize(context, preview.archiveBytes),
+                        ),
+                        style = InkType.emptyBody,
+                        color = colors.ink,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.data_restore_preview_note),
+                        style = InkType.chip,
+                        color = colors.muted,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmRestore,
+                    modifier = Modifier.testTag("data_restore_confirm"),
+                ) {
+                    Text(stringResource(R.string.data_restore_confirm), color = colors.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelRestore) {
+                    Text(stringResource(R.string.data_cancel), color = colors.muted)
                 }
             },
         )
@@ -379,6 +483,7 @@ private fun jobPhaseLabel(job: DataJob): String = stringResource(
         DataJobPhase.VERIFYING -> R.string.data_phase_verifying
         DataJobPhase.CHECKING -> R.string.data_phase_checking
         DataJobPhase.IMPORTING -> R.string.data_phase_importing
+        DataJobPhase.RESTORING -> R.string.data_phase_restoring
         DataJobPhase.CANCELLING -> R.string.data_phase_cancelling
     },
 )
@@ -411,6 +516,19 @@ private fun outcomeMessage(outcome: DataOutcome): String = when (outcome) {
     )
     is DataOutcome.CheckFailed -> stringResource(R.string.data_check_failed, failureText(outcome.reason))
     is DataOutcome.ImportFailed -> stringResource(R.string.data_import_failed, txtFailureText(outcome.reason))
+    is DataOutcome.RestoreBlocked -> stringResource(
+        R.string.data_restore_blocked,
+        outcome.summary.active,
+        outcome.summary.trashed,
+        outcome.summary.drafts,
+        outcome.summary.images,
+        outcome.summary.books,
+        restoreFailureText(outcome.reason),
+    )
+    is DataOutcome.RestoreFailed -> stringResource(
+        R.string.data_restore_failed,
+        restoreFailureText(outcome.reason),
+    )
 }
 
 @Composable
@@ -418,6 +536,7 @@ private fun failureText(reason: BackupFailure): String = stringResource(
     when (reason) {
         BackupFailure.EDITOR_BUSY -> R.string.data_error_editor_busy
         BackupFailure.EDITOR_PENDING -> R.string.data_error_editor_pending
+        BackupFailure.NOT_EMPTY -> R.string.data_error_not_empty
         BackupFailure.SPACE -> R.string.data_error_space
         BackupFailure.LIMIT -> R.string.data_error_limit
         BackupFailure.INVALID -> R.string.data_error_invalid
@@ -430,6 +549,13 @@ private fun failureText(reason: BackupFailure): String = stringResource(
         BackupFailure.UNKNOWN -> R.string.data_error_unknown
     },
 )
+
+@Composable
+private fun restoreFailureText(reason: BackupFailure): String = when (reason) {
+    BackupFailure.NOT_EMPTY -> stringResource(R.string.data_error_not_empty)
+    BackupFailure.EDITOR_BUSY -> stringResource(R.string.data_restore_error_editor_busy)
+    else -> failureText(reason)
+}
 
 @Composable
 private fun txtFailureText(failure: TxtFailure): String = stringResource(

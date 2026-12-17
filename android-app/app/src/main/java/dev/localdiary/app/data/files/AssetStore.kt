@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import dev.localdiary.app.core.WriteGate
+import dev.localdiary.app.data.db.entity.AssetEntity
 import dev.localdiary.app.data.db.DiaryDb
 import dev.localdiary.app.domain.DraftRules
 import dev.localdiary.app.domain.model.ImageIssue
@@ -77,6 +78,22 @@ class AssetStore(
         }
     }
 
+    /** Caller holds WriteGate. Reuses an identical existing file; returns a newly moved target for rollback. */
+    internal fun promoteRestore(source: File, asset: AssetEntity): File? {
+        val target = original(asset.sha256)
+        if (!source.isFile || source.length() != asset.bytes || source.digest() != asset.sha256) {
+            throw ImageRejected(ImageIssue.WRITE_FAILED)
+        }
+        if (target.exists()) {
+            if (target.length() != asset.bytes || target.digest() != asset.sha256) {
+                throw ImageRejected(ImageIssue.WRITE_FAILED)
+            }
+            return null
+        }
+        target.parentFile!!.mkdirs()
+        Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        return target
+    }
     /** Thumbnails are replaceable. A cache hit must never hide a missing original. */
     suspend fun load(hash: String, edge: Int, thumbnail: Boolean): Bitmap? = withContext(Dispatchers.IO) {
         decodeLock.withLock {

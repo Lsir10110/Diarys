@@ -13,6 +13,8 @@ import dev.localdiary.app.data.backup.BackupProgress
 import dev.localdiary.app.data.backup.BackupProgressPhase
 import dev.localdiary.app.data.backup.BackupSummary
 import dev.localdiary.app.data.backup.BackupUsageInfo
+import dev.localdiary.app.data.backup.RestoreBackupResult
+import dev.localdiary.app.data.backup.RestorePreview
 import dev.localdiary.app.data.backup.TextExchange
 import dev.localdiary.app.data.backup.TxtFailure
 import dev.localdiary.app.data.backup.TxtImportResult
@@ -20,6 +22,7 @@ import dev.localdiary.app.data.backup.TxtExportResult
 import dev.localdiary.app.data.backup.TxtManager
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,9 +30,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class DataJobKind { EXPORT, CHECK, IMPORT }
+enum class DataJobKind { EXPORT, CHECK, IMPORT, RESTORE }
 
-enum class DataJobPhase { PREPARING, WRITING, VERIFYING, CHECKING, IMPORTING, CANCELLING }
+enum class DataJobPhase { PREPARING, WRITING, VERIFYING, CHECKING, IMPORTING, RESTORING, CANCELLING }
 
 data class DataJob(
     val kind: DataJobKind,
@@ -37,6 +40,7 @@ data class DataJob(
     val done: Long = 0,
     val total: Long = 0,
     val cancelRequested: Boolean = false,
+    val cancelAllowed: Boolean = true,
 )
 
 sealed interface DataOutcome {
@@ -47,6 +51,12 @@ sealed interface DataOutcome {
     data class CheckSuccess(val summary: BackupSummary) : DataOutcome
     data class CheckFailed(val reason: BackupFailure) : DataOutcome
     data class ImportFailed(val reason: TxtFailure) : DataOutcome
+    data class RestoreBlocked(
+        val summary: BackupSummary,
+        val archiveBytes: Long,
+        val reason: BackupFailure,
+    ) : DataOutcome
+    data class RestoreFailed(val reason: BackupFailure) : DataOutcome
 }
 
 data class DataManagementUiState(
@@ -55,6 +65,8 @@ data class DataManagementUiState(
     val job: DataJob? = null,
     val outcome: DataOutcome? = null,
     val draftToOpen: String? = null,
+    val restorePreview: RestorePreview? = null,
+    val restoreCompleted: BackupSummary? = null,
 )
 
 class DataManagementViewModel(
@@ -65,6 +77,7 @@ class DataManagementViewModel(
     private val _state = MutableStateFlow(DataManagementUiState())
     val state: StateFlow<DataManagementUiState> = _state.asStateFlow()
     private var activeJob: Job? = null
+    @Volatile private var previewDecision: CompletableDeferred<Boolean>? = null
 
     init {
         viewModelScope.launch {
@@ -97,6 +110,8 @@ class DataManagementViewModel(
     fun dismissOutcome() { _state.update { it.copy(outcome = null) } }
 
     fun consumeDraftToOpen() { _state.update { it.copy(draftToOpen = null) } }
+
+    fun consumeRestoreCompleted() { _state.update { it.copy(restoreCompleted = null) } }
 
     fun exportBackup(uri: Uri) {
         if (activeJob?.isActive == true) return
@@ -193,10 +208,121 @@ class DataManagementViewModel(
         }
     }
 
+    fun restoreBackup(uri: Uri) {
+        if (activeJob?.isActive == true) return
+        _state.update {
+            it.copy(
+                outcome = null,
+                restorePreview = null,
+                job = DataJob(DataJobKind.RESTORE, DataJobPhase.CHECKING),
+            )
+        }
+        activeJob = viewModelScope.launch {
+            try {
+                val result = backupManager.restoreBackup(
+                    uri = uri,
+                    onProgress = { progress ->
+                        _state.update { current ->
+                            val job = current.job ?: return@update current
+                            current.copy(
+                                job = job.copy(
+                                    phase = progress.phase.toJobPhase(),
+                                    done = progress.done,
+                                    total = progress.total,
+                                ),
+                            )
+                        }
+                    },
+                    onPreview = { preview ->
+                        val deferred = CompletableDeferred<Boolean>()
+                        previewDecision = deferred
+                        _state.update {
+                            it.copy(
+                                restorePreview = preview,
+                                job = it.job?.copy(phase = DataJobPhase.CHECKING),
+                            )
+                        }
+                        try {
+                            deferred.await()
+                        } finally {
+                            if (previewDecision === deferred) previewDecision = null
+                        }
+                    },
+                )
+                _state.update { current ->
+                    when (result) {
+                        is RestoreBackupResult.Success -> current.copy(
+                            job = null,
+                            restorePreview = null,
+                            restoreCompleted = result.summary,
+                        )
+                        is RestoreBackupResult.Blocked -> current.copy(
+                            job = null,
+                            restorePreview = null,
+                            outcome = DataOutcome.RestoreBlocked(
+                                result.summary,
+                                result.archiveBytes,
+                                result.reason,
+                            ),
+                        )
+                        is RestoreBackupResult.Failed -> current.copy(
+                            job = null,
+                            restorePreview = null,
+                            outcome = DataOutcome.RestoreFailed(result.reason),
+                        )
+                        RestoreBackupResult.Cancelled -> current.copy(
+                            job = null,
+                            restorePreview = null,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(job = null, restorePreview = null) }
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(
+                        job = null,
+                        restorePreview = null,
+                        outcome = DataOutcome.RestoreFailed(BackupFailure.UNKNOWN),
+                    )
+                }
+            } finally {
+                activeJob = null
+                refresh()
+            }
+        }
+    }
+
+    fun respondRestorePreview(confirm: Boolean) {
+        val deferred = previewDecision ?: return
+        previewDecision = null
+        if (confirm) {
+            _state.update {
+                it.copy(
+                    restorePreview = null,
+                    job = it.job?.copy(
+                        phase = DataJobPhase.RESTORING,
+                        cancelAllowed = false,
+                        done = 0,
+                        total = 0,
+                    ),
+                )
+            }
+        } else {
+            _state.update { it.copy(restorePreview = null) }
+        }
+        deferred.complete(confirm)
+    }
+
     fun cancel() {
+        if (previewDecision != null) {
+            respondRestorePreview(false)
+            return
+        }
         val job = activeJob ?: return
+        if (_state.value.job?.cancelAllowed == false) return
         _state.update { current ->
-            if (current.job == null) current
+            if (current.job == null || !current.job.cancelAllowed) current
             else current.copy(job = current.job.copy(phase = DataJobPhase.CANCELLING, cancelRequested = true))
         }
         job.cancel()
@@ -204,6 +330,10 @@ class DataManagementViewModel(
 
     /** Leaving the data screen cancels the running job; cleanup inside managers uses NonCancellable. */
     fun onStop() {
+        if (previewDecision != null) {
+            respondRestorePreview(false)
+            return
+        }
         if (activeJob?.isActive == true) cancel()
     }
 
@@ -212,6 +342,7 @@ class DataManagementViewModel(
         BackupProgressPhase.WRITING -> DataJobPhase.WRITING
         BackupProgressPhase.VERIFYING -> DataJobPhase.VERIFYING
         BackupProgressPhase.CHECKING -> DataJobPhase.CHECKING
+        BackupProgressPhase.RESTORING -> DataJobPhase.RESTORING
     }
 
     companion object {

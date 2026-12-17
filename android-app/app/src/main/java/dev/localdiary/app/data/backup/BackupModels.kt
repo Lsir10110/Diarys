@@ -3,6 +3,7 @@ package dev.localdiary.app.data.backup
 enum class BackupFailure {
     EDITOR_BUSY,
     EDITOR_PENDING,
+    NOT_EMPTY,
     SPACE,
     LIMIT,
     INVALID,
@@ -33,7 +34,7 @@ data class BackupUsageInfo(
     val localBytes: Long get() = databaseBytes + assetBytes
 }
 
-enum class BackupProgressPhase { PREPARING, WRITING, VERIFYING, CHECKING }
+enum class BackupProgressPhase { PREPARING, WRITING, VERIFYING, CHECKING, RESTORING }
 
 data class BackupProgress(
     val phase: BackupProgressPhase,
@@ -55,6 +56,23 @@ sealed interface BackupCheckResult {
     data class Valid(val summary: BackupSummary) : BackupCheckResult
     data class Invalid(val reason: BackupFailure) : BackupCheckResult
     data class Failed(val reason: BackupFailure) : BackupCheckResult
+}
+
+data class RestorePreview(
+    val summary: BackupSummary,
+    val archiveBytes: Long,
+    val previewId: String,
+)
+
+sealed interface RestoreBackupResult {
+    data class Success(val summary: BackupSummary) : RestoreBackupResult
+    data class Blocked(
+        val summary: BackupSummary,
+        val archiveBytes: Long,
+        val reason: BackupFailure,
+    ) : RestoreBackupResult
+    data class Failed(val reason: BackupFailure) : RestoreBackupResult
+    data object Cancelled : RestoreBackupResult
 }
 
 enum class TxtFailure {
