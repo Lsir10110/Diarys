@@ -16,6 +16,9 @@ import dev.localdiary.app.core.ClockProvider
 import dev.localdiary.app.R
 import dev.localdiary.app.data.backup.BackupManager
 import dev.localdiary.app.data.backup.TxtManager
+import dev.localdiary.app.data.files.AssetStore
+import dev.localdiary.app.data.reader.MemoryReaderPreferences
+import dev.localdiary.app.data.reader.ReaderPreferences
 import dev.localdiary.app.data.repo.DiaryRepository
 import dev.localdiary.app.feature.book.BookCreateRoute
 import dev.localdiary.app.feature.book.BookDetailRoute
@@ -27,6 +30,7 @@ import dev.localdiary.app.feature.detail.DetailRoute
 import dev.localdiary.app.feature.drafts.DraftsRoute
 import dev.localdiary.app.feature.editor.EditorRoute
 import dev.localdiary.app.feature.reader.TurnLabScreen
+import dev.localdiary.app.feature.reader.ReaderRoute
 import dev.localdiary.app.feature.review.DiaryRoots
 import dev.localdiary.app.feature.review.FavoritesRoute
 import dev.localdiary.app.feature.review.SearchRoute
@@ -40,6 +44,8 @@ fun DiaryNavHost(
     backupManager: BackupManager,
     txtManager: TxtManager,
     modifier: Modifier = Modifier,
+    readerPreferences: ReaderPreferences = MemoryReaderPreferences(),
+    assetStore: AssetStore? = null,
 ) {
     val navController = rememberNavController()
     val resources = LocalResources.current
@@ -130,6 +136,30 @@ fun DiaryNavHost(
             BookDetailRoute(
                 repository = repository,
                 bookId = bookId,
+                onBack = { navController.popBackStack() },
+                onRead = { ordinal -> navController.navigate(Routes.reader(bookId, ordinal)) },
+            )
+        }
+        composable(
+            route = Routes.READER,
+            arguments = listOf(
+                navArgument("bookId") {
+                    type = NavType.StringType
+                },
+                navArgument("ordinal") {
+                    type = NavType.IntType
+                    defaultValue = -1
+                },
+            ),
+        ) { backStackEntry ->
+            val bookId = backStackEntry.arguments?.getString("bookId").orEmpty()
+            val ordinal = backStackEntry.arguments?.getInt("ordinal") ?: -1
+            ReaderRoute(
+                repository = repository,
+                bookId = bookId,
+                initialOrdinal = ordinal.takeIf { it >= 0 },
+                preferences = readerPreferences,
+                store = assetStore,
                 onBack = { navController.popBackStack() },
             )
         }

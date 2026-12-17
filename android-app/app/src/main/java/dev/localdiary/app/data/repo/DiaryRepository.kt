@@ -27,6 +27,9 @@ import dev.localdiary.app.domain.model.BookPickQuery
 import dev.localdiary.app.domain.model.BookSpec
 import dev.localdiary.app.domain.model.BookSummary
 import dev.localdiary.app.domain.model.BookUpdateResult
+import dev.localdiary.app.domain.model.BookProgress
+import dev.localdiary.app.domain.model.ProgressSaveResult
+import dev.localdiary.app.domain.model.ReadingChapter
 import java.time.YearMonth
 import java.time.LocalDate
 
@@ -98,4 +101,8 @@ interface DiaryRepository {
     suspend fun renameBook(bookId: String, title: String): BookUpdateResult
 
     suspend fun deleteBook(bookId: String): BookUpdateResult
+
+    suspend fun readingChapter(bookId: String, ordinal: Int): ReadingChapter?
+
+    suspend fun saveProgress(bookId: String, progress: BookProgress): ProgressSaveResult
 }

@@ -13,4 +13,17 @@ interface AnchorDao {
 
     @Query("SELECT * FROM anchor WHERE book_id = :bookId AND kind = :kind")
     suspend fun get(bookId: String, kind: String): AnchorEntity?
+
+    @Query(
+        "UPDATE anchor SET ordinal = :ordinal, block = :block, offset16 = :offset16, updated_ms = :now " +
+            "WHERE book_id = :bookId AND kind = :kind",
+    )
+    suspend fun update(
+        bookId: String,
+        kind: String,
+        ordinal: Int,
+        block: Int,
+        offset16: Int,
+        now: Long,
+    ): Int
 }

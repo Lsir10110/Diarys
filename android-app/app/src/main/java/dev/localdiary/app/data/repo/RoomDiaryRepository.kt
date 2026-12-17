@@ -54,6 +54,10 @@ import dev.localdiary.app.domain.model.BookSpec
 import dev.localdiary.app.domain.model.BookSummary
 import dev.localdiary.app.domain.model.BookUpdateResult
 import dev.localdiary.app.domain.model.BookValidationError
+import dev.localdiary.app.domain.model.ProgressSaveResult
+import dev.localdiary.app.domain.model.ReadingChapter
+import dev.localdiary.app.domain.ReadingProgressRules
+import dev.localdiary.app.data.db.entity.AnchorEntity
 import dev.localdiary.app.data.db.entity.BookEntity
 import dev.localdiary.app.data.db.dao.BookCandidateRow
 import dev.localdiary.app.data.db.dao.BookChapterRow
@@ -831,6 +835,58 @@ class RoomDiaryRepository(
             chapters = chapters,
             progress = anchor?.let { BookProgress(it.ordinal, it.block, it.offset16) },
         )
+    }
+
+    override suspend fun readingChapter(bookId: String, ordinal: Int): ReadingChapter? = db.withTransaction {
+        val chapter = documents.chapterDocument(bookId, ordinal) ?: return@withTransaction null
+        val date = DiaryDates.parseDate(chapter.diaryDate) ?: return@withTransaction null
+        ReadingChapter(
+            id = chapter.id,
+            ordinal = chapter.ordinal ?: return@withTransaction null,
+            title = chapter.title,
+            body = chapter.body,
+            diaryDate = date,
+            minute = chapter.minute,
+            images = imageDao.imagesOf(chapter.id).map { it.sha256 },
+        )
+    }
+
+    override suspend fun saveProgress(bookId: String, progress: BookProgress): ProgressSaveResult = try {
+        writeGate.withLock {
+            db.withTransaction {
+                val chapter = documents.chapterDocument(bookId, progress.ordinal)
+                    ?: return@withTransaction ProgressSaveResult.NotFound
+                val images = imageDao.imagesOf(chapter.id)
+                val normalized = ReadingProgressRules.normalize(progress, chapter.body, images.size)
+                    ?: return@withTransaction ProgressSaveResult.Invalid
+                val now = clockProvider.now().toEpochMilli()
+                val updated = db.anchorDao().update(
+                    bookId = bookId,
+                    kind = KIND_PROGRESS,
+                    ordinal = normalized.ordinal,
+                    block = normalized.block,
+                    offset16 = normalized.offset16,
+                    now = now,
+                )
+                if (updated == 0) {
+                    db.anchorDao().insert(
+                        AnchorEntity(
+                            bookId = bookId,
+                            kind = KIND_PROGRESS,
+                            ordinal = normalized.ordinal,
+                            block = normalized.block,
+                            offset16 = normalized.offset16,
+                            updatedMs = now,
+                        ),
+                    )
+                }
+                ProgressSaveResult.Success
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ProgressSaveResult.Failure(e)
     }
 
     override suspend fun bookCandidate(entryId: String): BookCandidate? =

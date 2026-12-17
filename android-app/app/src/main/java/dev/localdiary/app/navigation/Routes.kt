@@ -13,6 +13,7 @@ object Routes {
     const val BOOK_DETAIL = "book/{bookId}"
     const val BOOK_CREATE = "book_create?entryId={entryId}"
     const val BOOK_RELATED = "books_related?sourceId={sourceId}"
+    const val READER = "reader/{bookId}?ordinal={ordinal}"
     const val DETAIL = "detail/{entryId}"
     const val EDITOR = "editor?entryId={entryId}&draftId={draftId}&date={date}"
 
@@ -36,4 +37,7 @@ object Routes {
 
     fun bookRelated(sourceId: String? = null): String =
         "books_related?sourceId=${sourceId?.let(Uri::encode) ?: ""}"
+
+    fun reader(bookId: String, ordinal: Int? = null): String =
+        "reader/${Uri.encode(bookId)}?ordinal=${ordinal ?: -1}"
 }

@@ -619,3 +619,49 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 - 图片存在性与摘要校验只在注入 `AssetStore` 的仓库测试中覆盖；`BookUiTest` 走内存库、无文件存储路径。
 - 书籍详情「上次读到第 N 章」只实现读取，本轮未构造 `PROGRESS` 锚点断言该文案；T12 已恢复备份中的书在正式书架中打开、核对目录与 BOOKMARK/PROGRESS 锚点的端到端界面复验尚未重做。阅读、翻页、目录跳转与锚点写入归 T14/T16。
 - 改名/删书失败回滚、并发写竞争与 `reclaim` 中途失败未做 T13 故障注入测试；删书时原文已永久删除的「最后副本」警示只验证文案展示与确认流程，未覆盖数据层分支判断（删书本身不区分）。
+
+## T14 阅读器、内容坐标分页与阅读进度
+
+2026-12-17，基于 T13 的 `ffff32e`。使用 API 26（`diary_api26`，Android 8.0，emulator-5554）与 API 36（`diary_api36`，Android 16，emulator-5556）x86_64 模拟器及合成数据；未新增依赖与权限，Room 仍为 v2，未改 DDL。新增 `domain/ReadingProgressRules.kt`、`data/reader/ReaderPreferences.kt`（`ReaderFontScale`、`DataStoreReaderPreferences`、`MemoryReaderPreferences`）、`feature/reader/ReaderPagination.kt`、`feature/reader/ReaderChapterLayout.kt`、`feature/reader/ReaderViewModel.kt`、`feature/reader/ReaderScreen.kt`，扩展 `DocumentDao`、`AnchorDao`、`DiaryRepository`、`RoomDiaryRepository`、`AppContainer`、`MainActivity`、`DiaryNavHost`、`Routes`、`BookDetailScreen` 与 `strings.xml`，并新增 `ReadingProgressRulesTest`、`ReaderFontScaleTest`、`ReaderPaginationTest`（JVM）与 `ReaderRepositoryTest`、`ReaderUiTest`（instrumentation）。
+
+### 实现范围
+
+- 入口与导航：书籍详情新增「开始阅读/继续阅读」按钮（有 `PROGRESS` 时显示「继续阅读」，直接定位到锚点所在章与页）与可点章节目录；`Routes.READER = "reader/{bookId}?ordinal={ordinal}"`，书籍详情传入 `onRead: (Int?) -> Unit` 时携带目标章。`DiaryNavHost` 新增 `readerPreferences` 与 `assetStore` 可选参数（Provider 为 `DataStoreReaderPreferences`，测试用内存实现），封面、目录与末页由阅读器渲染，不写假日记。
+- 内容坐标与分页：`ReaderPagination.splitLogicalLines` 把正文拆成逻辑行并保留空行、尾换行；`ReaderChapterLayout.buildChapterLayout` 用 `TextMeasurer`/`TextLayoutResult` 的实际行高与 `getLineEnd(..., visibleEnd = false)` 排他终点按可用宽高、密度、字体与字号排版，`block=0` 记录正文 UTF-16 偏移，首屏标题区含日期与标题（超长标题可点开完整标题），空间不足把正文推到下一页且不输出空标题页；图片按 `position` 顺序逐张独占一页（`block=position+1`、`offset16=0`），失效图片保留同尺寸占位；`resolvePage` 按包含关系定位锚点（恰在页边界取后页，正文尾端取最后一个包含该段文字的页），`ReadingProgressRules.normalize` 拒绝负 ordinal 与越界 block、把图片块偏移归零、不切开代理对。
+- 阅读交互：点按左 30% 上一页、右 30% 下一页、中间切换工具栏，底部有「上一页/下一页」按钮与「第 N/M 篇 · 本篇第 a/b 页」进度；封面点右 30% 或「开始阅读」进入正文，末页可返回书籍或「从封面重读」。只用最小换页，无拖动/折痕/速度判定；无连续滚动降级、屏幕阅读器连续模式、邻页与三章缓存。
+- 进度写入：翻页与目录跳转落定后调用 `saveProgress`（WriteGate + 事务；先按章节重新规范化锚点，`AnchorDao.update` 未命中时 `insert`，同名 `PROGRESS` 锚点每书一个），封面与末页不写并保留上次正文位置；写入失败用 Snackbar 提示「进度没有记住，阅读不受影响」，不阻断阅读。`readingChapter(bookId, ordinal)` 只读取独立 `CHAPTER` 快照与图片摘要，不回写章节或原文。
+- 字号：`ReaderFontScale` 三档（小 0.9、标准 1.0、大 1.15），`DataStoreReaderPreferences` 用 preferences DataStore（`reader_preferences`）持久化，不随系统字体缩放；工具栏字号按钮循环切换，切换后保留内容锚点并按锚点重排定位。
+- 图片：`AssetStore.load(hash, edge, false)` 逐张加载并复用图片；缺失图片渲染「图片缺失」与「图片未能读取，原文补回后可重新成书。」，Canvas 提供 `contentDescription`（非缺失图为「第 N 张图片」，加载中为「正在加载图片」）。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest
+# 只跑 T14 相关测试（API 26）
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.data.repo.ReaderRepositoryTest,dev.localdiary.app.feature.reader.ReaderUiTest"
+~~~
+
+- JVM 71/71 通过（T13 的 56 项 + `ReadingProgressRulesTest` 4 项、`ReaderFontScaleTest` 2 项、`ReaderPaginationTest` 9 项）。`ReaderPaginationTest` 覆盖标题页正文流、首屏空间不足推正文、长行分页不重复、图片独占页顺序、空正文标题页、`resolvePage` 边界/尾端/超长 clamp、纯图章文本锚点回标题页、`splitLogicalLines` 空行与尾换行；`ReadingProgressRulesTest` 覆盖负 ordinal/越界 block 拒绝、合法偏移与 clamp、代理对边界不拆、图片 block 偏移归零；`ReaderFontScaleTest` 覆盖非法值归最近档与循环切换。
+- 全量 instrumentation 110 项（T13 的 104 项 + `ReaderRepositoryTest` 4 项 + `ReaderUiTest` 2 项）：API 26 110/110 通过（`t14_connected_api26.log`）；API 36 110/110 通过（`t14_connected_api36.log`）。T14 定向（`ReaderRepositoryTest`、`ReaderUiTest`）在 API 26 6/6 通过（`t14_targeted_api26.log`）。
+- `--offline` 的 `testDebugUnitTest lintDebug assembleDebug assembleRelease` 通过（`t14_build_lint_final.log`）；Lint 0 错误、8 条既有警告、1 条提示（与 T13 相同；本轮曾因 `DiaryNavHost` 把 `modifier` 放在新可选参数之后多出 1 条 `ModifierParameter` 警告，调整参数顺序后消除）。
+- `connectedDebugAndroidTest` 本机未能离线运行：缓存缺少 `com.android.tools.utp:android-test-plugin-host-additional-test-output:31.13.2`，需联网解析；上述 instrumentation 结果均在不带 `--offline` 的运行中取得。
+- 自检 `docs/tools/check.py` 用 DSH 自带 Python 运行（本机 `D:\Android\python\python.exe` 不存在，PATH 的 python 是 WindowsApps 占位符）：PASS 5/5。
+- 首次定向运行 6 项中 1 项失败：`ReaderUiTest.readerShowsMissingImagePlaceholderOnItsOwnPage` 在首页时间线渲染带图日记条目时抛出 `IllegalStateException: Missing diary asset store`（`LocalAssetStore` 未由测试宿主提供）。该失败来自测试宿主环境而非阅读器产品逻辑；`ReaderUiTest.launchUi` 改为用 `CompositionLocalProvider(LocalAssetStore provides store)` 包裹并始终提供 `AssetStore` 后，定向 6/6 与全量 110/110 通过。首轮测试中断后，结果 XML 只保留最后一次运行的设备结果。
+
+| 场景 | 结果 |
+|---|---|
+| 章节快照与进度写入 | `ReaderRepositoryTest`（4 项）：`readingChapter` 按书与 ordinal 返回包含日期、标题、正文、图片摘要的 `CHAPTER` 快照且不改原文与章序；首次 `saveProgress` 插入、再次调用更新同一 `PROGRESS` 锚点并规范化与 clamp；图片块偏移归零且代理对边界不切开；未知书/章返回 `NotFound`、非法锚点返回 `Invalid` 且不写入。 |
+| 阅读主流程 | `ReaderUiTest.readerStartsAtCoverTurnsPagesKeepsAnchorAndContinuesAtProgress`：成书「大书」（200 行正文 + 短篇两章）→ 详情点「开始阅读」显示封面 → 「开始阅读」进入第 1/2 篇第 1 页 → 点右侧翻到第 2 页且 `PROGRESS` 锚点 `ordinal=0, block=0, offset16>0` → 点字号切换到「大」并确认锚点不变 → 目录选第 2 章（锚点 `ordinal=1, offset=0`）→ 点右侧进入末页（`reader_end_back`）→ 返回详情显示「上次读到第 2 章」与「继续阅读」→ 点「继续阅读」直接打开第 2/2 篇第 1 页（无封面）→ 返回详情点章节跳到第 1/2 篇第 1 页。 |
+| 图片页与缺失占位 | `ReaderUiTest.readerShowsMissingImagePlaceholderOnItsOwnPage`：带图日记成书「图册」→ 封面 → 开始 → 第 1/1 篇第 1/2 页（正文页）→ 右侧翻到第 2/2 页 → 原图缺失时显示「图片缺失」与「图片未能读取，原文补回后可重新成书。」说明（`contentDescription` 含「图片缺失」）。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t14_targeted_api26.log`、`t14_connected_api26.log`、`t14_connected_api36.log`、`t14_build_lint_final.log`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+- 只验证 API 26/36 模拟器与合成数据，未跑真机；真实中文输入法/语音输入、系统大字号、屏幕旋转、折痕/手势真机手感与无障碍朗读（点按区域、标题展开、图片语义）未手测。
+- 未做满额规模测试：365 篇章、超长正文、多图、生成后长时间翻页的排版耗时与内存；每次重排都重新布局当前章、未做邻页与三章缓存，图片在切换章节时一次解码，这些代价未测。
+- 分页只覆盖少量合成文本（200 行、长行、空行、代理对、纯图）；未覆盖组合字、复杂 emoji 序列、中英文混排、真实长段落与窄屏/大字号下的视觉回归，也未验证平台 `TextMeasurer` 与绘制复用 `TextLayoutResult` 在设备上的像素一致性。
+- 拖动翻页、折痕/裁剪平移引擎、速度判定、`FOLD`/`FLAT` 降级与纸感绘制属于 T15；连续滚动降级（可用高度不足一行）、屏幕阅读器连续阅读模式、邻页与最近三章缓存未实现；`BOOKMARK` 锚点写入/取消/替换与连续阅读属于 T16。
+- `DataStoreReaderPreferences` 的真实跨进程持久化未做界面测试，`ReaderUiTest` 使用 `MemoryReaderPreferences`；进度写入失败时的 Snackbar 分支未做故障注入测试。
+- T12 恢复出的书在正式书架中打开并核对目录与 BOOKMARK/PROGRESS 锚点的端到端界面复验仍未重做。

@@ -391,6 +391,39 @@ T11.1 已修复并验证；大库容量扫描性能列为后续容量测试观�
 
 T13 已修复并验证：API 31 与 API 26 全量 instrumentation 各 104/104 通过。其他使用 `INSERT … SELECT` 返回值的地方（如 `chapter`）只做 `> 0` 判断；后续新增同类查询须按本条目复核返回语义。
 
+### INC-011 Compose 测试宿主缺少 `LocalAssetStore`，带图日记的首页时间线抛出异常
+
+- 日期 / 状态：2026-12-17 / 已修复，已加回归
+- 关联任务与提交：T14（阅读器、内容坐标分页与阅读进度）
+- 影响范围：仅影响测试宿主，不涉及产品逻辑；`ReaderUiTest` 首次定向运行 6 项中 1 项失败，其余 5 项通过。
+
+**现象**
+
+`ReaderUiTest.readerShowsMissingImagePlaceholderOnItsOwnPage` 启动后立即抛出 `java.lang.IllegalStateException: Missing diary asset store`，栈经 `DiaryPhotosKt.LocalAssetStore` → `DiaryThumbnail` → `TimelineScreenKt.EntryRow`（`TimelineScreen.kt:493`）。
+
+**根因**
+
+首页时间线的条目缩略图读取 `LocalAssetStore`。生产入口 `MainActivity` 用 `CompositionLocalProvider(LocalAssetStore provides container.images)` 包裹 `DiaryNavHost`；测试宿主 `ReaderUiTest.launchUi` 只把 `AssetStore` 作为 `DiaryNavHost` 的参数传入（阅读器用），没有提供 `LocalAssetStore`。该用例是首个带图日记的用例，进入阅读器前首页时间线先渲染了带图条目。
+
+**为什么没拦住**
+
+- 首个用例只构造无图日记，因此未读取 `LocalAssetStore`；
+- 图片缺失用例的失败发生在测试宿主渲染首页，而不是阅读器断言；
+- `ReaderRepositoryTest` 直接调用仓库，不经过 Compose。
+
+**防复发**
+
+- 用 `DiaryNavHost` 启动界面的 UI 测试须与 `MainActivity` 一致，用 `CompositionLocalProvider(LocalAssetStore provides store)` 提供与夹具一致的存储；
+- 新增依赖 `CompositionLocal` 的界面测试要同时覆盖带图路径。
+
+**回归证据**
+
+`ReaderUiTest` 2 项修复后通过；API 26 定向 6/6、全量 110/110 通过；API 36 全量 110/110 通过。见 `docs/11-verification.md` 的 T14 章节。
+
+**当前状态**
+
+T14 已修复并验证；后续新增存储相关 `CompositionLocal` 时同步更新测试宿主包装。
+
 ## 5. 下次开始任务前的检查清单
 
 - [ ] 先把本文涉及的任务不变量写进实现说明：最后成功快照、revision、ID 格式、时区、交易边界和取消语义。

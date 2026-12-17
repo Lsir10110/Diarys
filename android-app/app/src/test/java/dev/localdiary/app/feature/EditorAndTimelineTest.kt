@@ -346,5 +346,7 @@ class EditorAndTimelineTest {
         override suspend fun createBook(spec: dev.localdiary.app.domain.model.BookSpec) = error("unexpected")
         override suspend fun renameBook(bookId: String, title: String) = error("unexpected")
         override suspend fun deleteBook(bookId: String) = error("unexpected")
+        override suspend fun readingChapter(bookId: String, ordinal: Int) = error("unexpected")
+        override suspend fun saveProgress(bookId: String, progress: BookProgress) = error("unexpected")
     }
 }

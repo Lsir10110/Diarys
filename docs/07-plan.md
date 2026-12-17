@@ -89,6 +89,12 @@ T05.1 是 T04 与 T05 的回归修复，不改变 T06–T18 的编号。进度�
 - 2026-12-17 完成书架、选篇排序、章节快照与书籍管理：根标签「收藏」改为「书架」，「收藏」保留为首页与「我的」的独立子页；回收站删除确认弹窗的「查看相关书籍」改为导航到正式书架的相关书页，并在弹窗打开期间按来源重新生成删除计划。新书在 WriteGate 与单事务内生成独立 `CHAPTER` 快照（新 ID、`source_id` 记原文），复制标签与图片引用，任一来源版本变化、入回收站、变草稿或图片缺失都会导致整本不写入并回滚；删书只移除书与章，不触动原文，共享图片在最后一个引用消失后才回收。
 - 交接 T14：阅读页按 `BookChapterSummary` 顺序渲染，从 `CHAPTER` 文档读取快照正文，不得回写章节或改动 `ordinal`；「上次读到第 N 章」目前只读 `PROGRESS` 锚点，写入与恢复定位见 [05 阅读器](05-reader.md)。T12 恢复出的书在正式书架中打开、核对目录与 BOOKMARK/PROGRESS 锚点的界面复验，以及 365 篇满额成书、大书架列表的性能测试尚未完成，列为后续验证项；详细记录见 [11 验证记录](11-verification.md) 的 T13 章节。
 
+### T14 实施与交接
+
+- 2026-12-17 完成正式阅读器：`feature/reader`（`ReaderScreen`/`ReaderViewModel`）、`data/reader`（`DataStoreReaderPreferences`/`ReaderFontScale`）、`domain/ReadingProgressRules.kt`、`feature/reader/ReaderPagination.kt` 与 `feature/reader/ReaderChapterLayout.kt`；`DiaryRepository` 新增 `readingChapter(bookId, ordinal)` 与 `saveProgress(bookId, progress)`，`DocumentDao` 增加按书和顺序读取章节快照，`AnchorDao` 支持写入锚点。阅读页按 `BookChapterSummary` 顺序从独立 `CHAPTER` 快照渲染，不改章节、不改 `ordinal`、不回写原文；封面、目录、末页由阅读器渲染。
+- 分页与锚点：用 `TextMeasurer` 与 `TextLayoutResult` 按可用宽高、密度和字号实际排版，`block=0` 正文偏移 UTF-16 边界；图片按 `position` 逐张独占页（`block=position+1`、`offset16=0`），失效图片保留同尺寸占位；标题与日期占首屏标题区，空间不足把正文推到下一页。翻页与目录跳转落定后串行写 `PROGRESS`（封面与末页不写，保留上次正文位置），写失败用 Snackbar 提示但不阻断阅读；目录显示各章日期与标题，不显示虚构页码。字号三档（小 0.9 / 标准 1.0 / 大 1.15）持久化于 DataStore，不随系统字体缩放；换字号保存原锚点并按内容坐标重新定位。
+- 交接 T15：本任务用点按左右 30% 与「上一页/下一页」按钮翻页，未实现 `05-reader.md` 的拖动翻页、折痕/裁剪平移引擎、速度判定、降级与纸感绘制，也未接入 T03 的 `FOLD`/`FLAT` 手势模型；T15 在同一套 `PageSlice`/锚点与仓库接口上替换翻页交互。T14 未做连续滚动降级、屏幕阅读器连续阅读模式、邻页与最近三章缓存。T16 负责 `BOOKMARK` 写入（同页取消、异页替换）、连续阅读与备份恢复真实书籍的端到端复验；T13 留下的「上次读到第 N 章」读取已在 T14 用 `PROGRESS` 锚点断言覆盖，但 T12 恢复出的书在正式书架中打开并核对目录与锚点的界面复验仍未重做。
+
 ## 3. 第一个工作日
 
 **上午交付一个能运行的空工程。** 按 [02](02-architecture.md) 初始化，合并依赖目录和备份规则。配置 debug 应用 ID 后缀。建 DiaryApp、AppContainer、MainActivity、DiaryNavHost。首页仅显示空库引导，所有操作留在本地。确认项目可在 API 26、36 启动，不需要登录或用户授权。

@@ -8,6 +8,8 @@ import dev.localdiary.app.data.backup.ContentResolverDocuments
 import dev.localdiary.app.data.backup.DocumentAccess
 import dev.localdiary.app.data.backup.TxtManager
 import dev.localdiary.app.data.files.AssetStore
+import dev.localdiary.app.data.reader.DataStoreReaderPreferences
+import dev.localdiary.app.data.reader.ReaderPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -79,4 +81,5 @@ class AppContainer(
         documents = documents,
     )
     val txtManager = TxtManager(clockProvider, diaryRepository, documents)
+    val readerPreferences: ReaderPreferences = DataStoreReaderPreferences(application)
 }

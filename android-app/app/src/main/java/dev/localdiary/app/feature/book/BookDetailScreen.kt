@@ -1,6 +1,7 @@
 package dev.localdiary.app.feature.book
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +54,7 @@ fun BookDetailRoute(
     repository: DiaryRepository,
     bookId: String,
     onBack: () -> Unit,
+    onRead: (Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val vm: BookDetailViewModel = viewModel(
@@ -75,6 +78,7 @@ fun BookDetailRoute(
         onDismissDelete = vm::dismissDelete,
         onConfirmDelete = vm::confirmDelete,
         onDismissActionError = vm::dismissActionError,
+        onRead = onRead,
         modifier = modifier,
     )
 }
@@ -92,6 +96,7 @@ internal fun BookDetailScreen(
     onDismissDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
     onDismissActionError: () -> Unit,
+    onRead: (Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Ink.colors
@@ -167,7 +172,7 @@ internal fun BookDetailScreen(
                     CircularProgressIndicator(color = colors.primary)
                 }
             }
-            else -> BookDetailContent(detail)
+            else -> BookDetailContent(detail, onRead)
         }
     }
     if (state.renameOpen) {
@@ -236,7 +241,7 @@ internal fun BookDetailScreen(
 }
 
 @Composable
-private fun BookDetailContent(detail: BookDetail) {
+private fun BookDetailContent(detail: BookDetail, onRead: (Int?) -> Unit) {
     val colors = Ink.colors
     val summary = detail.summary
     LazyColumn(
@@ -285,6 +290,18 @@ private fun BookDetailContent(detail: BookDetail) {
                     style = InkType.emptyBody,
                     color = colors.primary,
                 )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { onRead(null) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("book_read"),
+                ) {
+                    Text(
+                        stringResource(
+                            if (detail.progress != null) R.string.reader_cover_continue else R.string.reader_cover_start,
+                        ),
+                        style = InkType.buttonPrimary,
+                    )
+                }
             }
         }
         item("tocHeader") {
@@ -314,7 +331,12 @@ private fun BookDetailContent(detail: BookDetail) {
             }
         } else {
             items(detail.chapters, key = { it.id }) { chapter ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp).testTag("book_chapter_${chapter.ordinal}")) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable { onRead(chapter.ordinal) }
+                        .padding(vertical = 10.dp)
+                        .testTag("book_chapter_${chapter.ordinal}"),
+                ) {
                     Text(
                         stringResource(R.string.book_chapter_number, chapter.ordinal + 1),
                         style = InkType.chip,

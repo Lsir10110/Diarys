@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity() {
                         sessions = container.editorSessions,
                         backupManager = container.backupManager,
                         txtManager = container.txtManager,
+                        readerPreferences = container.readerPreferences,
+                        assetStore = container.images,
                     )
                 }
             }

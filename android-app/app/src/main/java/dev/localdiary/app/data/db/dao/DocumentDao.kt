@@ -278,6 +278,9 @@ interface DocumentDao {
     )
     suspend fun chapters(bookId: String): List<BookChapterRow>
 
+    @Query("SELECT * FROM document WHERE book_id=:bookId AND ordinal=:ordinal AND kind='CHAPTER'")
+    suspend fun chapterDocument(bookId: String, ordinal: Int): DocumentEntity?
+
     @Query(
         """SELECT id, diary_date AS diaryDate, minute, revision, title,
          substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
