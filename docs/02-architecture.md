@@ -4,7 +4,7 @@
 
 ## 1. 一次性搭建
 
-建议新建 Android Studio 的 Empty Activity 工程，目录 `android-app/`，单模块 `:app`，Kotlin DSL。调试时暂用 `dev.localdiary.app`，debug 加 `.debug`，首次分发前确认正式 applicationId 和签名保管者。UI 名称集中在字符串资源，应用名为“素记”（2026-12-16 确定）。不把现有 HTML 打进 WebView。
+建议新建 Android Studio 的 Empty Activity 工程，目录 `android-app/`，单模块 `:app`，Kotlin DSL。`namespace`、源码与测试包名使用 `dev.localdiary.app`，debug applicationId 加 `.debug`；T18 确定正式 applicationId 为 `com.lsir10110.diarys`，发布签名密钥与密码只保存在本地 `.work/release/` 并由签名保管者持有、不入库。UI 名称集中在字符串资源，应用名为“素记”（2026-12-16 确定）。不把现有 HTML 打进 WebView。
 
 | 项目 | 工程起点 | 理由 |
 |---|---|---|

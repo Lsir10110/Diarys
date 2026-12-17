@@ -114,6 +114,14 @@ T05.1 是 T04 与 T05 的回归修复，不改变 T06–T18 的编号。进度�
 - 验证：JVM 86/86；API 26 全量 127/127 通过；API 36 定向 16 项分两批通过（首次合并运行因模拟器进程退出中断，之后重跑）；lint 0 错误 8 警告（均为既有告警）；离线 Debug/Release 构建与单元测试通过；`docs/tools/check.py` PASS 5/5。
 - 交接 T18：T17 只在 API 26/36 模拟器与合成数据验证，未做真机 TalkBack 朗读、系统字号 2.0、横屏/旋转、真实中文输入法与飞行模式离线真机验证；A17 性能门槛、A16 手感与 T13–T16 遗留真机项仍未完成；API 36 全量 127 项未取得完整通过结果。T18 需负责 v2→v3 迁移与 V1/V2 备份回归、性能/故障回归、签名候选版本与回退演练、记录发版结论（A03、A17、A21、A25）。需要时请提醒用户做真机验证，详见 [11 验证记录](11-verification.md) 的 T17 章节。
 
+### T18 实施与交接
+
+- 2026-12-17 完成迁移失败出口与正式签名候选版本：新增 `core/DatabaseGate.kt`（`Checking`/`Ready`/`Failed` 状态，防并发竞态，`CancellationException` 透传）与 `feature/startup/StartupScreens.kt`；`MainActivity` 在 `database.openHelper.writableDatabase`（IO 线程）成功后才挂载主导航，失败页保留说明、错误详情与不小于 48 dp 的重试/退出按钮，不删除、不降级、不 `fallbackToDestructiveMigration`；库打开成功后 `AppContainer.startRecoveryOnce()` 才执行一次性恢复清理。
+- 发布配置：`applicationId` 改为 `com.lsir10110.diarys`，`namespace` 与源码/测试包名仍为 `dev.localdiary.app`；`build.gradle.kts` 从本地 `.work/release/keystore.properties`（被 Git 忽略）读取 keystore 配置，release 构建启用 v2 签名；`versionCode=1`、`versionName=1.0.0`。本地签名 APK 为 `.work/Diarys-v1.0.0-release.apk`，只用于本地真机测试，不建 GitHub Release、不上 AAB、不上架。
+- 测试：新增 `DatabaseGateTest` 3 项（成功、失败后重试成功、取消不计为失败）、`StartupScreensTest` 2 项（失败页说明/详情/48 dp 按钮与回调、检查页品牌）、`MigrationTest` 3 项（v2→v3 数据保留与 `offset16`/`caption` 列、v1→v3 草稿重键保留 book/chapter 链接、自定义 2→3 迁移中途失败回滚且原库仍为 v2 可重试）。
+- 验证：JVM 89/89；API 26 全量 132/132 通过（`t18_connected_api26.log`，含 T01–T17 既有 127 项回归与 T18 新增 5 项）；API 36 定向 5/5（`t18_targeted_api36.log`），API 36 全量 132 项未运行；lint 0 错误 8 警告（均为既有告警）；离线 Debug/Release 构建通过；`docs/tools/check.py` PASS 5/5。签名 APK：package `com.lsir10110.diarys`，v2 签名验证通过，RSA 4096 自签证书（证书 SHA-256 `ce80b957d5678e69e2bd699f86c5b2aa51db83fe494f4c818a87968b1f4b0d3b`，APK SHA-256 `D6B8F8A964433566B53240C9725821C5B1FBF2769E6AA1440DE1926D09ABC405`），在 API 26 与 API 36 模拟器安装并启动到首页无崩溃（API 36 启动时遇到模拟器 System UI ANR 弹窗，关闭后本应用正常显示）。
+- 交接后续：真机验收由用户执行（A03 迁移、A17 60Hz 性能门槛、A21 故障演练、A25 升级与回退、V1/V2 备份恢复、`FLAG_SECURE`、无网络/无权限、中文输入法、TalkBack、大字体、旋转）；A16 手感与 T13–T17 遗留真机项仍待验证；API 36 全量 132 项未跑；签名密钥需由用户本地保管，丢失后无法发布同包升级；既有 `UnusedResources photos_hint` 警告留待后续清理；后续版本必须递增 `versionCode`。详见 [11 验证记录](11-verification.md) 的 T18 章节。
+
 ## 3. 第一个工作日
 
 **上午交付一个能运行的空工程。** 按 [02](02-architecture.md) 初始化，合并依赖目录和备份规则。配置 debug 应用 ID 后缀。建 DiaryApp、AppContainer、MainActivity、DiaryNavHost。首页仅显示空库引导，所有操作留在本地。确认项目可在 API 26、36 启动，不需要登录或用户授权。

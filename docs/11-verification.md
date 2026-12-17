@@ -822,3 +822,62 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 - 偏好持久化测试在同一测试进程内完成读写回环，未做真实进程被杀后重启恢复的专项验证；偏好文件损坏处理只覆盖真正 wire 格式错误，解析为空的损坏文件不会触发提示。
 - API 36 全量 127 项未运行（首次合并定向因模拟器进程退出中断，之后分两批 16/16 通过）；沿用 INC-012 的记录方式。
 - A17 性能门槛、A16 手感与 T13–T16 遗留真机项仍未完成；需要时请提醒用户做真机验证。
+
+## T18 迁移、性能与故障回归、签名候选版本
+
+### 实现范围
+
+- 迁移失败出口（A25）：新增 `core/DatabaseGate.kt`（`Checking`/`Ready`/`Failed` 状态，generation 防止旧尝试覆盖新状态，`CancellationException` 透传不计为失败）与 `feature/startup/StartupScreens.kt`；`MainActivity` 经 `databaseGate.check()` 在 IO 线程执行 `database.openHelper.writableDatabase`，成功后才显示 `DiaryNavHost`，失败页说明原数据保留、显示错误详情并提供不小于 48 dp 的重试/退出按钮，不删除、不降级、不使用 `fallbackToDestructiveMigration`。库打开成功后 `AppContainer.startRecoveryOnce()` 才执行一次性的中断恢复清理。
+- 发布配置：`applicationId = com.lsir10110.diarys`，`namespace`、源码与测试包名仍为 `dev.localdiary.app`；`build.gradle.kts` 从本地 `.work/release/keystore.properties`（被 Git 忽略，不入库）读取 keystore 配置，release 构建启用签名；`versionCode=1`、`versionName=1.0.0`。本地签名 APK 为 `.work/Diarys-v1.0.0-release.apk`，只供本地真机测试，不建 GitHub Release、不上 AAB、不上架。
+- 迁移回归测试（`MigrationTest`，Room `MigrationTestHelper`）：v2→v3 保留数据并新增 `document_image.offset16` 与 `caption` 列；v1→v3 草稿 ID `draft-<uuid>` 重键并保留 book/chapter/tag/image/anchor 链接；自定义 2→3 迁移中途失败时 SQLite 回滚、原库仍为 v2 且正文保留，用真实迁移可再次打开并升级到 v3。
+- V1/V2 备份回归由既有 `ArchiveValidatorTest`、`RestoreManagerTest`、`BackupManagerTest`、`T11BoundaryTest` 等全量 instrumentation 回归覆盖；未新增 V2 备份与 v2→v3 迁移组合的专项测试。
+- 启动页与门控测试：`DatabaseGateTest` 3 项（成功→Ready、失败保存错误且重试恢复 Ready、取消留在 Checking 不报 Failed）；`StartupScreensTest` 2 项（失败页标题/保留说明/错误详情、重试与退出按钮 tag 及 48 dp 触控目标且各回调一次；检查页品牌与准备文案）。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest
+.\gradlew.bat --console=plain :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.data.db.MigrationTest,dev.localdiary.app.feature.startup.StartupScreensTest"
+~~~
+
+- JVM 89/89 通过（T17 的 86 项 + `DatabaseGateTest` 3 项）。
+- API 26：定向 5/5（`t18_targeted_api26.log`）；全量 132/132 通过（`t18_connected_api26.log`，结果 XML 归档 `t18_results_api26.xml`，`tests=132 failures=0 errors=0 skipped=0`）。
+- API 36：定向 5/5 通过（`t18_targeted_api36.log`，结果 XML 归档 `t18_results_api36.xml`）；全量 132 项未运行。
+- lint：0 错误 8 警告（6 条 `NewerVersionAvailable`、`ObsoleteSdkInt` `mipmap-anydpi-v26`、`UnusedResources photos_hint`），均为既有告警（`t18_build_lint.log`）。
+- Release APK：`.work/Diarys-v1.0.0-release.apk`（10,612,414 字节，APK SHA-256 `D6B8F8A964433566B53240C9725821C5B1FBF2769E6AA1440DE1926D09ABC405`）；`apksigner verify --verbose --print-certs` 通过，v1 false / v2 true / v3 false，签名证书 DN `CN=Diarys, OU=Personal, O=LocalDiary, C=CN`，证书 SHA-256 `ce80b957d5678e69e2bd699f86c5b2aa51db83fe494f4c818a87968b1f4b0d3b`，RSA 4096；`aapt2 dump badging` package `com.lsir10110.diarys` versionCode 1 versionName 1.0.0 label 素记；合并清单唯一权限 `com.lsir10110.diarys.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，`allowBackup=false`、`usesCleartextTraffic=false`。
+- 自检：`docs/tools/check.py` PASS 5/5。
+- 模拟器：API 26、API 36 均以 `-no-snapshot-load -no-boot-anim -no-audio -no-window -gpu swiftshader_indirect` 启动，测试与冒烟后已用 `adb emu kill` 关闭，`adb devices` 为空。
+
+### A03 迁移回归结论
+
+- `MigrationTest.migrate2To3PreservesDataAndAddsImageColumns`：v2 数据经 `MIGRATION_2_3` 升级后 `document_image.offset16` 为空、`caption` 为空串，原有 entry/book/chapter/tag/asset/image/anchor 数据与审计、外键、integrity check 均通过。
+- `MigrationTest.migrate1To3RekeysDraftsAndPreservesBookChapterLinks`：v1 `draft-<uuid>` 经 `MIGRATION_1_2` + `MIGRATION_2_3` 重键为新 UUID v4，保留 `draft_of`、章节 `source_id`、标签、图片关联与锚点。
+- `MigrationTest.failedMigrationRollsBackAndKeepsDatabaseForCompatibleRetry`：自定义 2→3 迁移先执行 `ALTER` 再抛 `injected migration failure`，失败后原库仍为版本 2、原正文保留、`document_image` 无新增列或按定义回滚；用真实迁移重开成功升级到 v3 且数据保留。该测试验证的是数据库层迁移回滚，不等于真机升级路径的手工验证。
+
+### A21 故障回归结论
+
+- 既有与新增故障测试：迁移失败不丢原库（本轮）；迁移后进程重启、迁移后备份恢复与恢复中断/清理（`RestoreManagerTest`、`ArchiveValidatorTest`、`T11BoundaryTest`、`ImageRecoveryTest` 等在本轮 API 26 全量 132 项中全部通过）；恢复独占与空库限制由 T11–T16 既有测试覆盖。
+- 本轮新增的自定义迁移失败测试只覆盖数据库半途失败；恢复提交中断、图片移动失败、导出中断、取消等故障场景未做新的专项注入，沿用既有测试与 T11–T16 记录。
+
+### 场景
+
+| 场景 | 结果 |
+|---|---|
+| 迁移失败出口 | `StartupScreensTest`：失败页显示「数据库升级未完成」、保留原数据说明、错误详情；重试/退出按钮 tag 存在、高度不小于 48 dp、各触发一次回调。`DatabaseGateTest`：失败状态保存错误、重试恢复、取消不计失败。 |
+| v2→v3 迁移 | `MigrationTest.migrate2To3PreservesDataAndAddsImageColumns` 通过。 |
+| v1→v3 迁移 | `MigrationTest.migrate1To3RekeysDraftsAndPreservesBookChapterLinks` 通过。 |
+| 迁移中途失败与重试 | `MigrationTest.failedMigrationRollsBackAndKeepsDatabaseForCompatibleRetry` 通过。 |
+| 正式签名与包信息 | `apksigner verify`、`aapt2 dump badging`、合并清单检查通过（v2 签名；`com.lsir10110.diarys` v1.0.0；唯一权限为 AndroidX 内部权限；备份关闭；明文流量关闭）。 |
+| Release 冒烟 | API 26 Status ok 886 ms，UI dump 显示空首页文案「素记/草稿箱/…/还没有日记/写第一篇/从备份恢复」，无崩溃。API 36 Status ok 960 ms；启动时出现 `Application Not Responding: com.android.systemui` 系统弹窗（非本应用崩溃），点 Wait 后 `mCurrentFocus` 回到 `com.lsir10110.diarys/dev.localdiary.app.MainActivity`，UI dump 同样显示首页文案，`pidof` 进程仍在，crash buffer 为空。 |
+| 既有功能全量回归 | API 26 全量 132/132 通过，含 T01–T17 既有 127 项与图文编辑器回归。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t18_build_lint.log`、`t18_targeted_api26.log`、`t18_targeted_api36.log`、`t18_connected_api26.log`；结果 XML 归档 `t18_results_api26.xml`、`t18_results_api36.xml`；Release UI dump `t18_release_api26_ui.xml`、`t18_release_api36_ui.xml`；签名 APK `.work/Diarys-v1.0.0-release.apk`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+- 未做真机安装、升级与验收：A03 迁移的真实设备升级路径、A17 60 Hz 真机性能门槛（P95 ≤ 20 ms、>50 ms <1%）、A21 恢复/导出/迁移等故障注入演练、A25 真实设备上安装/升级/失败回退流程，均需用户真机自测；A16 手感与 T13–T17 遗留真机项仍待验证。
+- 未在真机验证 `FLAG_SECURE`、飞行模式离线、V1/V2 备份文件在旧版本与新版本间的往返恢复、中文输入法、TalkBack、系统字号 2.0、横屏/旋转。
+- API 36 全量 132 项未运行（仅定向 5/5）；沿用 T15–T17 的模拟器稳定性记录。
+- 未新增 V2 备份与 v2→v3 迁移组合的专项自动化用例；V1 备份回归依赖既有测试集。
+- `t18_results_api36.xml` 只包含定向 5 项；API 36 启动冒烟时模拟器的 System UI ANR 属模拟器环境问题，未复现到真机。

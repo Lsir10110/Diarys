@@ -519,6 +519,29 @@ T17：JVM 86/86（`t17_build_lint_final.log`）；API 26 全量 127/127（`t17_c
 
 已修复并验证。
 
+### INC-015 API 36 模拟器 System UI ANR 弹窗遮挡 Release 冒烟界面
+
+- 日期 / 状态：2026-12-17 / 已识别，环境问题非产品缺陷
+- 关联任务与提交：T18
+- 影响范围：仅 API 36 模拟器 Release 冒烟验证。
+
+**现象**
+
+Release APK 在 API 36 模拟器冷启动 960 ms 后，项目 `MainActivity` 已处于 `topResumedActivity`，但 `mCurrentFocus` 为 `Application Not Responding: com.android.systemui`，UI dump 只看到「System UI isn't responding / Close app / Wait」，易被误判为本应用卡死。
+
+**根因**
+
+`-no-window -gpu swiftshader_indirect` 的无窗冷启动模拟器上 System UI 首次启动发生 ANR，与本应用无关；本应用无 crash buffer、进程存活，点弹窗「Wait」后焦点回到本应用并正常显示空首页。
+
+**防复发**
+
+- 冒烟判定以 `topResumedActivity`、`pidof`、crash buffer、`mCurrentFocus` 组合判断，不只看 UI dump 文案；遇到系统 ANR 弹窗先查焦点与 logcat 再下结论。
+- 模拟器冒烟此现象与 T15–T17 的 API 36 全量中途崩溃同属模拟器环境不稳定，记录到验证证据而不是当作产品失败。
+
+**回归证据**
+
+`docs/11-verification.md` 的 T18 章节 Release 冒烟记录；`.work/t18_release_api36_ui.xml`。
+
 ## 5. 下次开始任务前的检查清单
 
 - [ ] 先把本文涉及的任务不变量写进实现说明：最后成功快照、revision、ID 格式、时区、交易边界和取消语义。

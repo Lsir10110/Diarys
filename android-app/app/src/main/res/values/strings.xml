@@ -391,4 +391,10 @@
     <string name="privacy_system_body">应用已关闭系统自动备份，但不同厂商的换机行为可能不同。发布版本会在最近任务中遮挡应用预览；真机效果需在发布前重新核对。</string>
     <string name="privacy_logs_title">日志与权限</string>
     <string name="privacy_logs_body">应用不申请网络、存储、相机或麦克风权限，导入导出通过系统文件选择器完成。日志不记录标题、正文、图片、路径或文件 Uri，也不会上传任何数据。</string>
+    <string name="startup_checking">正在准备数据…</string>
+    <string name="startup_failed_title">数据库升级未完成</string>
+    <string name="startup_failed_message">原始数据已保留，没有被清除。请先重试；如果仍然失败，请安装兼容的新版本，不要卸载重装。</string>
+    <string name="startup_error_detail">错误信息：%1$s</string>
+    <string name="startup_retry">重试</string>
+    <string name="startup_exit">退出应用</string>
 </resources>

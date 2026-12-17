@@ -28,7 +28,7 @@ import dev.localdiary.app.data.repo.RoomDiaryRepository
  * Process-wide dependency graph shared by all screens and background image maintenance.
  */
 class AppContainer(
-    application: Application,
+    private val application: Application,
 ) {
     val editorSessions = dev.localdiary.app.feature.editor.EditorSessions()
     val clockProvider: ClockProvider = SystemClockProvider()
@@ -42,7 +42,19 @@ class AppContainer(
 
     val images = AssetStore(application.noBackupFilesDir, application.cacheDir)
 
-    init {
+    private val recoveryStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val databaseGate = dev.localdiary.app.core.DatabaseGate(
+        open = {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                database.openHelper.writableDatabase
+            }
+            startRecoveryOnce()
+        },
+    )
+
+    private fun startRecoveryOnce() {
+        if (!recoveryStarted.compareAndSet(false, true)) return
         editorSessions.scope.launch(Dispatchers.IO) {
             try {
                 ArchiveJobs.recover(application)

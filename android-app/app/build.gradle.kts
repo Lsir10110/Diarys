@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.app)
     alias(libs.plugins.kotlin.android)
@@ -7,12 +9,20 @@ plugins {
     alias(libs.plugins.room)
 }
 
+val releaseKeystoreProperties = rootProject.file("../.work/release/keystore.properties")
+val releaseKeystore = Properties().apply {
+    if (releaseKeystoreProperties.isFile) {
+        releaseKeystoreProperties.inputStream().use { load(it) }
+    }
+}
+val hasReleaseSigning = releaseKeystore.getProperty("storeFile") != null
+
 android {
     namespace = "dev.localdiary.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.localdiary.app"
+        applicationId = "com.lsir10110.diarys"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -23,12 +33,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystore.getProperty("storeFile"))
+                storePassword = releaseKeystore.getProperty("storePassword")
+                keyAlias = releaseKeystore.getProperty("keyAlias")
+                keyPassword = releaseKeystore.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
         }
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
