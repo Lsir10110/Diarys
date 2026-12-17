@@ -79,6 +79,10 @@ T05.1 是 T04 与 T05 的回归修复，不改变 T06–T18 的编号。进度�
 - TXT 交换在数据管理页导入为新草稿（UTF-8、可选单 BOM、LF 统一、256 KiB / 50,000 字限制），文件名可转合法标题时预填，重复导入生成独立草稿；详情页可导出正文（UTF-8 无 BOM、LF，空正文禁用）。TXT 不承担完整恢复责任。T10 不实现写回正式库的恢复流程，留给 T11。
 - 新增 `data/backup`、`feature/data` 和 `ArchiveProgress`，无新增权限，Room 仍为 v2。默认备份文件名为 `Diary-yyyyMMdd-HHmmss.zip`，单篇导出名为 `Entry-yyyyMMdd-HHmmss.txt`。
 
+### T12 实施与交接
+
+- 2026-12-17 用两部独立模拟器（设备 A 为 API 31、设备 B 为 API 26）完成第二台空白设备恢复演练：A 通过系统文件选择器恢复样包后导出完整备份，B 空库选择同一 ZIP 恢复。六张业务表逐行一致，图片 SHA-256 一致；B 第二次选择相同 ZIP 被非空保护拦截且数据未变化。
+- 书籍、章节快照与 BOOKMARK/PROGRESS 锚点已随包恢复并在两端一致；当前尚无正式书架界面，T13 接入书架后需补“打开书并读取锚点/章节”的界面复验。详细记录见 [11 验证记录](11-verification.md) 的 T12 章节。
 ## 3. 第一个工作日
 
 **上午交付一个能运行的空工程。** 按 [02](02-architecture.md) 初始化，合并依赖目录和备份规则。配置 debug 应用 ID 后缀。建 DiaryApp、AppContainer、MainActivity、DiaryNavHost。首页仅显示空库引导，所有操作留在本地。确认项目可在 API 26、36 启动，不需要登录或用户授权。
