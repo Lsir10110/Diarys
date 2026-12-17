@@ -74,6 +74,7 @@ fun DetailRoute(
     entryId: String,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
+    onAddToBook: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: DetailViewModel = viewModel(
@@ -157,6 +158,7 @@ fun DetailRoute(
         state = state,
         onBack = onBack,
         onEdit = onEdit,
+        onAddToBook = onAddToBook,
         onRetry = { viewModel.refresh() },
         onFavorite = viewModel::toggleFavorite,
         onExport = { exportLauncher.launch(txtManager.defaultEntryName()) },
@@ -175,6 +177,7 @@ fun DetailScreen(
     onFavorite: () -> Unit = {},
     onExport: () -> Unit = {},
     exporting: Boolean = false,
+    onAddToBook: () -> Unit = {},
     onTrash: (Entry) -> Unit,
 ) {
     val colors = Ink.colors
@@ -201,6 +204,14 @@ fun DetailScreen(
             onBack = onBack,
             actions = {
                 if (entry != null && !state.error) {
+                    IconButton(onClick = onAddToBook, enabled = !state.moving) {
+                        Icon(
+                            painterResource(R.drawable.ic_book),
+                            stringResource(R.string.book_create_add_title),
+                            Modifier.size(22.dp),
+                            tint = colors.primary,
+                        )
+                    }
                     TextButton(
                         onClick = onExport,
                         enabled = !exporting && entry.body.isNotEmpty() && !state.moving && !state.savingFavorite,

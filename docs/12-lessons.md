@@ -63,6 +63,7 @@
 | INC-007 | 两个 UTF-8 BOM 的空 TXT 可导入为草稿 | T11.1 | 已修复，已加回归 |
 | INC-008 | 草稿预览先截断后清理，前导换行导致预览为空 | T11.1 | 已修复，已加回归 |
 | INC-009 | 恢复空间估算重复计入已占空间，容量预警漏记录文件限制 | T11.1 | 已修复，已加回归 |
+| INC-010 | Room `INSERT … SELECT` 的返回值是 rowid，被当作复制行数，成书校验误判 | T13 | 已修复，已加回归 |
 
 ## 4. 事件详情
 
@@ -357,6 +358,38 @@ T11.1 已修复并验证。
 **当前状态**
 
 T11.1 已修复并验证；大库容量扫描性能列为后续容量测试观察项。
+
+### INC-010 Room `INSERT … SELECT` 的返回值是 rowid，被当作复制行数
+
+- 日期 / 状态：2026-12-17 / 已修复，已加回归
+- 关联任务与提交：T13（书架、选篇排序、章节快照与书籍管理）
+- 影响范围：`RoomDiaryRepository.createBook` 的标签/图片复制校验与成书事务结果；误判时整本回滚并返回 `BookCreateResult.Failure`，不会写入半成品。
+
+**现象**
+
+成书时对带多个标签或多张图片的日记，`copyTags` / `copyImages` 返回的数值与来源标签/图片数量不相等，事务抛出 `book tag copy mismatch` / `book image copy mismatch`，界面提示「生成书籍失败，请重试」，书架上没有新书。
+
+**根因**
+
+`chapter`、`copyTags`、`copyImages` 都是 `@Query` 的 `INSERT INTO … SELECT …` 且返回 `Long`。SQLite/Room 对这类写入返回的是最后插入行的 rowid，不是受影响行数；rowid 随表内已有行数与自增序列变化，与「复制了几行」没有固定关系。首版 `createBook` 把 `copyTags` / `copyImages` 的返回值直接与来源标签/图片计数比较，于是来源有 1 个标签但 rowid 不为 1，或来源有 2 个标签但返回更大 rowid 时，都会误判为复制不完整并触发整本回滚。
+
+**为什么没拦住**
+
+这是 T13 第一版实现时的 SQLite/Room 返回语义假设错误，不是既有代码回归。本轮新增的 `BookRepositoryTest` 在提交前发现：夹具先插入了其他行的标签和图片，且日记 `e2` 有 2 个标签，复制返回值与计数不再偶然相等。只有 0/1 个标签且表几乎为空的简单夹具会让 rowid 恰好等于计数，容易掩盖同类错误。
+
+**防复发**
+
+- `INSERT … SELECT` 的返回值只可用于判断「是否至少写入一行」（`> 0`，`chapter` 即按此使用），不得当作行数。
+- 成书事务改为在 `copyImages`、`copyTags` 之后分别用 `imageDao.imagesOf(chapterId).size`、`tagDao.tagsOf(chapterId).size` 与复制前记录的来源计数核对，不一致即抛异常回滚；提交前再查询一次 `chapters(bookId)` 复核章节数、`ordinal` 从 0 连续、`source_id` 非空。
+- 新增仓库测试使用多标签、多行既有数据与非空图片夹具，并断言书章的标签集合、图片摘要与来源一致。
+
+**回归证据**
+
+`BookRepositoryTest.createBookCopiesOrderedSnapshotsTagsAndImagesWithoutTouchingEntries`（来源 2 个标签 + 1 张图，断言书章标签集合 `{旅行, 家}`、图片摘要与正文快照）、`BookRepositoryTest.deletingOneCopyKeepsSharedImageAndDeletingLastCopyReclaimsIt` 等 `BookRepositoryTest` 6 项；`docs/11-verification.md` T13。
+
+**当前状态**
+
+T13 已修复并验证：API 31 与 API 26 全量 instrumentation 各 104/104 通过。其他使用 `INSERT … SELECT` 返回值的地方（如 `chapter`）只做 `> 0` 判断；后续新增同类查询须按本条目复核返回语义。
 
 ## 5. 下次开始任务前的检查清单
 

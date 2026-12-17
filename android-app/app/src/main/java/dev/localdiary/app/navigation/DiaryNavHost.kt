@@ -17,6 +17,9 @@ import dev.localdiary.app.R
 import dev.localdiary.app.data.backup.BackupManager
 import dev.localdiary.app.data.backup.TxtManager
 import dev.localdiary.app.data.repo.DiaryRepository
+import dev.localdiary.app.feature.book.BookCreateRoute
+import dev.localdiary.app.feature.book.BookDetailRoute
+import dev.localdiary.app.feature.book.ShelfRoute
 import dev.localdiary.app.feature.data.DataManagementRoute
 import dev.localdiary.app.feature.editor.EditorSessions
 import dev.localdiary.app.BuildConfig
@@ -25,6 +28,7 @@ import dev.localdiary.app.feature.drafts.DraftsRoute
 import dev.localdiary.app.feature.editor.EditorRoute
 import dev.localdiary.app.feature.reader.TurnLabScreen
 import dev.localdiary.app.feature.review.DiaryRoots
+import dev.localdiary.app.feature.review.FavoritesRoute
 import dev.localdiary.app.feature.review.SearchRoute
 import dev.localdiary.app.feature.trash.TrashRoute
 
@@ -56,6 +60,9 @@ fun DiaryNavHost(
                 onOpenDrafts = { navController.navigate(Routes.DRAFTS) },
                 onOpenTurnLab = { navController.navigate(Routes.TURN_LAB) },
                 onOpenData = { navController.navigate(Routes.DATA) },
+                onOpenFavorites = { navController.navigate(Routes.FAVORITES) },
+                onOpenBook = { bookId -> navController.navigate(Routes.bookDetail(bookId)) },
+                onCreateBook = { navController.navigate(Routes.bookCreate()) },
                 restoreMessage = homeMessage,
                 onRestoreMessageShown = { homeMessage = null },
             )
@@ -85,8 +92,75 @@ fun DiaryNavHost(
                 onBack = { navController.popBackStack() },
                 onOpen = { navController.navigate(Routes.detail(it)) })
         }
+        composable(Routes.FAVORITES) {
+            FavoritesRoute(
+                repository = repository,
+                onBack = { navController.popBackStack() },
+                onOpen = { entryId -> navController.navigate(Routes.detail(entryId)) },
+            )
+        }
+        composable(
+            route = Routes.BOOK_RELATED,
+            arguments = listOf(
+                navArgument("sourceId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { backStackEntry ->
+            val sourceId = backStackEntry.arguments?.getString("sourceId")?.takeIf { it.isNotBlank() }
+            ShelfRoute(
+                repository = repository,
+                sourceId = sourceId,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { bookId -> navController.navigate(Routes.bookDetail(bookId)) },
+                onCreateBook = { navController.navigate(Routes.bookCreate()) },
+            )
+        }
+        composable(
+            route = Routes.BOOK_DETAIL,
+            arguments = listOf(
+                navArgument("bookId") {
+                    type = NavType.StringType
+                },
+            ),
+        ) { backStackEntry ->
+            val bookId = backStackEntry.arguments?.getString("bookId").orEmpty()
+            BookDetailRoute(
+                repository = repository,
+                bookId = bookId,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable(
+            route = Routes.BOOK_CREATE,
+            arguments = listOf(
+                navArgument("entryId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { backStackEntry ->
+            val initialEntryId = backStackEntry.arguments?.getString("entryId")?.takeIf { it.isNotBlank() }
+            BookCreateRoute(
+                repository = repository,
+                initialEntryId = initialEntryId,
+                onBack = { navController.popBackStack() },
+                onCreated = { bookId ->
+                    navController.popBackStack()
+                    navController.navigate(Routes.bookDetail(bookId))
+                },
+            )
+        }
         composable(Routes.TRASH) {
-            TrashRoute(repository, clockProvider) { navController.popBackStack() }
+            TrashRoute(
+                repository = repository,
+                clock = clockProvider,
+                onBack = { navController.popBackStack() },
+                onOpenBooks = { sourceId -> navController.navigate(Routes.bookRelated(sourceId)) },
+            )
         }
         composable(Routes.DRAFTS) {
             DraftsRoute(
@@ -117,6 +191,11 @@ fun DiaryNavHost(
                         navController.navigate(Routes.editor(entryId = entryId))
                     } else {
                         navController.popBackStack()
+                    }
+                },
+                onAddToBook = {
+                    if (entryId.isNotBlank()) {
+                        navController.navigate(Routes.bookCreate(entryId = entryId))
                     }
                 },
             )

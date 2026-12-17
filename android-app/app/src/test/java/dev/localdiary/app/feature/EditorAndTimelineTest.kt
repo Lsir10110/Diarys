@@ -335,5 +335,16 @@ class EditorAndTimelineTest {
         override suspend fun updateEntry(id: String, expectedRevision: Long, draft: EntryDraftInput) = error("unexpected")
         override suspend fun discardDraft(draftId: String, expectedRevision: Long) = error("unexpected")
         override suspend fun saveDraftAsNew(draftId: String, expectedRevision: Long) = error("unexpected")
+        override suspend fun books() = error("unexpected")
+        override suspend fun book(bookId: String) = error("unexpected")
+        override suspend fun bookCandidate(entryId: String) = error("unexpected")
+        override suspend fun bookCandidates(
+            query: dev.localdiary.app.domain.model.BookPickQuery,
+            after: dev.localdiary.app.domain.model.BookCursor?,
+            limit: Int,
+        ) = error("unexpected")
+        override suspend fun createBook(spec: dev.localdiary.app.domain.model.BookSpec) = error("unexpected")
+        override suspend fun renameBook(bookId: String, title: String) = error("unexpected")
+        override suspend fun deleteBook(bookId: String) = error("unexpected")
     }
 }

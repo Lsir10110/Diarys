@@ -45,14 +45,27 @@ fun SearchRoute(repository: DiaryRepository, onBack: () -> Unit, onOpen: (String
 }
 
 @Composable
-internal fun ResultsRoute(repository: DiaryRepository, favorites: Boolean, onOpen: (String) -> Unit) {
+internal fun FavoritesRoute(repository: DiaryRepository, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().background(Ink.colors.background).systemBarsPadding()) {
+        DiaryTopBar(stringResource(R.string.favorites), onBack = onBack)
+        ResultsRoute(repository, favorites = true, onOpen = onOpen, showFavoritesHeading = false)
+    }
+}
+
+@Composable
+internal fun ResultsRoute(
+    repository: DiaryRepository,
+    favorites: Boolean,
+    onOpen: (String) -> Unit,
+    showFavoritesHeading: Boolean = true,
+) {
     val vm: TimelineViewModel = viewModel(key = if (favorites) "favorites" else "search",
         factory = TimelineViewModel.factory(repository, EntryQuery(favorite = favorites)))
     val current by vm.query.collectAsStateWithLifecycle()
     val query = requireNotNull(current)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refresh() }
     Column(Modifier.fillMaxSize()) {
-        if (favorites) {
+        if (favorites && showFavoritesHeading) {
             Text(stringResource(R.string.favorites), Modifier.padding(InkDimens.pagePadding()),
                 style = InkType.wordmark, color = Ink.colors.ink)
         } else {

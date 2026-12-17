@@ -54,10 +54,19 @@ internal class TrashViewModel(private val repository: DiaryRepository) : ViewMod
     }
 
     fun refresh() {
-        if (state.value.plan != null) return
         runAction {
-            val entry = state.value.preview
-            if (entry == null) reload() else readPreview(entry.id, entry.revision)
+            val currentPlan = state.value.plan
+            if (currentPlan != null) {
+                val fresh = repository.planPurge(currentPlan.sourceId)
+                if (fresh.versions != currentPlan.versions) {
+                    reload(R.string.trash_plan_changed)
+                } else {
+                    mutable.update { it.copy(plan = fresh) }
+                }
+            } else {
+                val entry = state.value.preview
+                if (entry == null) reload() else readPreview(entry.id, entry.revision)
+            }
         }
     }
 

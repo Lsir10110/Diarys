@@ -38,7 +38,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun TrashRoute(repository: DiaryRepository, clock: ClockProvider, onBack: () -> Unit) {
+fun TrashRoute(repository: DiaryRepository, clock: ClockProvider, onBack: () -> Unit, onOpenBooks: (String) -> Unit = {}) {
     val vm = viewModel { TrashViewModel(repository) }
     val state by vm.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refresh() }
@@ -122,7 +122,7 @@ fun TrashRoute(repository: DiaryRepository, clock: ClockProvider, onBack: () -> 
         }
     }
     state.plan?.let { PurgeDialog(it, selected ?: state.rows.find { row -> row.id == it.sourceId },
-        vm::cancelPurge, vm::confirmPurge) }
+        vm::cancelPurge, vm::confirmPurge, onOpenBooks = { source -> onOpenBooks(source) }) }
 }
 
 @Composable
@@ -138,22 +138,26 @@ private fun Actions(item: TrashItem, vm: TrashViewModel, enabled: Boolean, modif
 }
 
 @Composable
-private fun PurgeDialog(plan: PurgePlan, item: TrashItem?, cancel: () -> Unit, confirm: () -> Unit) {
+private fun PurgeDialog(
+    plan: PurgePlan,
+    item: TrashItem?,
+    cancel: () -> Unit,
+    confirm: () -> Unit,
+    onOpenBooks: (String) -> Unit,
+) {
     var finalStep by remember(plan) { mutableStateOf(false) }
-    var showShelf by remember(plan) { mutableStateOf(false) }
     val title = when {
-        showShelf -> R.string.trash_shelf
         finalStep -> R.string.trash_final
         plan.sourceId == null -> R.string.trash_empty_ask
         else -> R.string.trash_purge_ask
     }
     AlertDialog(
-        onDismissRequest = { if (showShelf) showShelf = false else cancel() },
+        onDismissRequest = cancel,
         containerColor = Ink.colors.background,
         title = { Text(stringResource(title), style = InkType.sectionHeading) },
         text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!showShelf) item {
+                item {
                     Text(if (item == null) stringResource(R.string.trash_all_count, plan.versions.size)
                         else item.date + "  ·  " + EntryRules.displayTitle(item.title, item.preview),
                         style = InkType.buttonPrimary, color = Ink.colors.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -169,18 +173,17 @@ private fun PurgeDialog(plan: PurgePlan, item: TrashItem?, cancel: () -> Unit, c
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(book.title, style = InkType.emptyBody, color = Ink.colors.ink)
-                            if (showShelf) {
-                                val location = if (book.copies == 1) stringResource(R.string.trash_chapter, book.firstChapter)
-                                    else stringResource(R.string.trash_chapters, book.copies, book.firstChapter)
-                                Text(location, style = InkType.chip, color = Ink.colors.muted)
-                            }
+                            val location = if (book.copies == 1) stringResource(R.string.trash_chapter, book.firstChapter)
+                                else stringResource(R.string.trash_chapters, book.copies, book.firstChapter)
+                            Text(location, style = InkType.chip, color = Ink.colors.muted)
                         }
                     }
                 }
-                if (!showShelf) item {
+                item {
                     Text(stringResource(R.string.trash_irreversible), color = Ink.colors.accent, style = InkType.emptyBody)
-                    if (plan.books.isNotEmpty()) {
-                        TextButton({ showShelf = true }) {
+                    if (plan.books.isNotEmpty() && plan.sourceId != null) {
+                        val sourceId = plan.sourceId
+                        TextButton(onClick = { onOpenBooks(sourceId) }) {
                             Icon(painterResource(R.drawable.ic_shelf), null, Modifier.size(18.dp))
                             Text(stringResource(R.string.trash_view_books))
                         }
@@ -189,17 +192,13 @@ private fun PurgeDialog(plan: PurgePlan, item: TrashItem?, cancel: () -> Unit, c
             }
         },
         confirmButton = {
-            if (showShelf) {
-                TextButton({ showShelf = false }) { Text(stringResource(R.string.action_back)) }
-            } else {
-                TextButton({ if (finalStep) confirm() else finalStep = true }) {
-                    Text(stringResource(if (finalStep) R.string.trash_confirm else R.string.trash_continue),
-                        color = Ink.colors.accent)
-                }
+            TextButton({ if (finalStep) confirm() else finalStep = true }) {
+                Text(stringResource(if (finalStep) R.string.trash_confirm else R.string.trash_continue),
+                    color = Ink.colors.accent)
             }
         },
         dismissButton = {
-            if (!showShelf) TextButton(cancel) { Text(stringResource(android.R.string.cancel)) }
+            TextButton(cancel) { Text(stringResource(android.R.string.cancel)) }
         },
     )
 }

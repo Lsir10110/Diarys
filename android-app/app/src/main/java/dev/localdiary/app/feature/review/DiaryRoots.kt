@@ -37,12 +37,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import dev.localdiary.app.core.ClockProvider
+import dev.localdiary.app.feature.book.ShelfTab
 
 private enum class Root(val icon: Int, val title: Int) {
     HOME(R.drawable.ic_home, R.string.detail_default_title),
     CALENDAR(R.drawable.ic_calendar, R.string.calendar),
     WRITE(R.drawable.ic_feather, R.string.editor_title_new),
-    FAVORITES(R.drawable.ic_heart, R.string.favorites),
+    SHELF(R.drawable.ic_shelf, R.string.book_shelf_tab),
     ME(R.drawable.ic_me, R.string.my_diary),
 }
 
@@ -57,6 +58,9 @@ fun DiaryRoots(
     onOpenTrash: () -> Unit,
     onOpenTurnLab: () -> Unit,
     onOpenData: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    onOpenBook: (String) -> Unit,
+    onCreateBook: () -> Unit,
     restoreMessage: String? = null,
     onRestoreMessageShown: () -> Unit = {},
 ) {
@@ -75,7 +79,7 @@ fun DiaryRoots(
                             state = timeline, clockProvider = clockProvider,
                             onRetry = home::refresh, onLoadMore = home::loadMore,
                             onOpenEntry = onOpenEntry, onWrite = { onWrite(null) },
-                            onSearch = onSearch, onFavorites = { tab = Root.FAVORITES },
+                            onSearch = onSearch, onFavorites = onOpenFavorites,
                             onOpenTrash = onOpenTrash,
                             onOpenDrafts = onOpenDrafts, onOpenTurnLab = onOpenTurnLab,
                             onRestore = onOpenData,
@@ -84,8 +88,8 @@ fun DiaryRoots(
                         )
                     }
                     Root.CALENDAR -> CalendarRoute(repository, clockProvider, onOpenEntry, onWrite)
-                    Root.FAVORITES -> ResultsRoute(repository, favorites = true, onOpen = onOpenEntry)
-                    Root.ME -> PersonalPage(onOpenDrafts, { tab = Root.FAVORITES }, onSearch, onOpenTrash, onOpenData)
+                    Root.SHELF -> ShelfTab(repository, onOpenBook = onOpenBook, onCreateBook = onCreateBook)
+                    Root.ME -> PersonalPage(onOpenDrafts, onOpenFavorites, onSearch, onOpenTrash, onOpenData)
                     Root.WRITE -> Unit
                 }
             }

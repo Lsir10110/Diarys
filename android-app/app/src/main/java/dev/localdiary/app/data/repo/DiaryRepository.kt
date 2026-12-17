@@ -18,6 +18,15 @@ import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.ImageSource
 import dev.localdiary.app.domain.model.ImageAttachResult
 import dev.localdiary.app.domain.model.EntryQuery
+import dev.localdiary.app.domain.model.BookCandidate
+import dev.localdiary.app.domain.model.BookCreateResult
+import dev.localdiary.app.domain.model.BookCursor
+import dev.localdiary.app.domain.model.BookDetail
+import dev.localdiary.app.domain.model.BookPickPage
+import dev.localdiary.app.domain.model.BookPickQuery
+import dev.localdiary.app.domain.model.BookSpec
+import dev.localdiary.app.domain.model.BookSummary
+import dev.localdiary.app.domain.model.BookUpdateResult
 import java.time.YearMonth
 import java.time.LocalDate
 
@@ -71,4 +80,22 @@ interface DiaryRepository {
     suspend fun saveDraftAsNew(draftId: String, expectedRevision: Long): DraftCommitResult
 
     suspend fun discardDraft(draftId: String, expectedRevision: Long): DraftDiscardResult
+
+    suspend fun books(): List<BookSummary>
+
+    suspend fun book(bookId: String): BookDetail?
+
+    suspend fun bookCandidate(entryId: String): BookCandidate?
+
+    suspend fun bookCandidates(
+        query: BookPickQuery,
+        after: BookCursor?,
+        limit: Int,
+    ): BookPickPage
+
+    suspend fun createBook(spec: BookSpec): BookCreateResult
+
+    suspend fun renameBook(bookId: String, title: String): BookUpdateResult
+
+    suspend fun deleteBook(bookId: String): BookUpdateResult
 }

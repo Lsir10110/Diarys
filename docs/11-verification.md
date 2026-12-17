@@ -573,3 +573,49 @@ Debug、AndroidTest、Release 构建通过，JVM 52/52（本轮未新增 JVM 用
 ### 未验证项与观察项
 
 本返修未新增代码真实数据，不涉及真机、中文输入法或 SAF 提供方的新验证；QA 报告中“真实磁盘写满/断电强杀、近 2 GiB 大包、数万篇/大量图片性能、第三方云盘提供方”等未验证项继续保留。`usage()` 的完整记录字节扫描在超大库（数万篇/接近 256 MiB 记录上限）上的耗时和 UI 响应尚未做容量/性能测试，列为后续容量测试观察项。
+
+## T13 书架、选篇排序、章节快照与书籍管理
+
+2026-12-17，基于 T11.1 的 `47656d9`（其父为 T12 的 `a4e0a55`）。使用 API 31（`diary_api31`，Android 12，emulator-5556）与 API 26（`diary_api26`，Android 8.0，emulator-5558）x86_64 模拟器及合成数据；未新增依赖与权限，Room 仍为 v2，未改 DDL。新增 `domain/BookRules.kt`、`domain/model/BookModels.kt`、`data/db/dao/BookProjections.kt` 与 `feature/book/`（`BookCover`、`ShelfScreen/ViewModel`、`BookDetailScreen/ViewModel`、`BookCreateScreen/ViewModel`），扩展 `BookDao`、`DocumentDao`、`DiaryRepository`、`RoomDiaryRepository`、`Routes`、`DiaryNavHost`、`DiaryRoots`、`DetailScreen`、`TrashScreen/ViewModel`、`SearchScreen` 与 `strings.xml`，并新增 `BookRulesTest`（JVM）、`BookRepositoryTest`、`BookUiTest`（instrumentation）。
+
+### 实现范围
+
+- 根导航：第四个根标签由「收藏」改为「书架」；「收藏」改为首页与「我的」进入的独立子页 `FavoritesRoute`。书架按 `created_ms`、`id` 倒序显示书名、封面、篇数与图片数，并提供「制作新书」、空书架与失败重试状态。
+- 书籍详情：展示封面、书名、篇数/图片数、成书时间与目录（章节为独立 `CHAPTER` 快照，摘要先 `ltrim` 再截取 96 个 UTF-16 单元）；「上次读到第 N 章」只读取 `PROGRESS` 锚点的 `ordinal + 1`，本任务不写锚点。支持改名（trim 后 1–40 字、不含换行/制表符）与删除确认（明确提示原文已永久删除时可能失去最后副本）。
+- 制作新书：入口为书架「制作新书」与日记详情「收入新书」（预填该篇）；选篇只列活动正式 ENTRY（排除回收站与草稿），按日期、分钟、id 升序稳定游标分页（每页 60），支持日期范围、标签筛选与「加载更多」；已选默认按同一顺序排列，可上移/下移、移除或清空，最多 365 篇。书名、封面（`CLOTH`、`CLOTH_GREEN`、`CLOTH_RED`，默认 `CLOTH`）与篇数在界面和仓库两层校验。
+- 成书事务：持 WriteGate 进入单个 Room 事务；先核对每篇来源为未删除的 ENTRY、非草稿且 `revision` 与选择时一致，并在注入 `AssetStore` 时核对资产行、原图存在可读、字节数与 SHA-256 摘要；按列表顺序写入 `book` 与独立 `CHAPTER`（新 ID、`source_id` 为原 ID、`ordinal` 从 0 连续，复制标题/正文/日期/分钟/时区/心情/地点，收藏清零、`revision=1`），再复制标签与图片引用；复制后用重新查询得到的标签/图片行数与来源计数核对（不再把 `INSERT … SELECT` 的返回值当行数），提交前复核章节数、ordinal 连续且 `source_id` 非空。来源变化返回 `EntriesChanged` 并移除变化项，图片缺失返回 `ImageMissing`，均不写入并整本回滚。
+- 改名与删书：`renameBook` 只更新 `book.title`；`deleteBook` 在事务内删除书籍行（外键级联章节及其标签、图片关联与锚点），提交后按章节的图片摘要调用 `reclaim` 复查共享图片：仍被原日记或其他书章引用的图片保留，删到最后一处才回收 asset 与原图。原日记的正文、版本、标签、图片与收藏不受影响。
+- 回收站联动：删除确认弹窗的「查看相关书籍」由内嵌只读列表改为导航到正式书架的相关书页（`Routes.bookRelated`）；弹窗打开期间回到前台会按 `sourceId` 重新生成删除计划，版本集合变化时关闭弹窗、刷新列表并提示「内容已变化，请重新确认要删除的日记。」。`TrashFlowTest` 的返回按钮改为按图标内容描述定位。
+
+### 构建与测试
+
+~~~powershell
+.\gradlew.bat --offline --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+.\gradlew.bat --offline :app:connectedDebugAndroidTest
+# 只跑 T13 相关测试（API 31）
+.\gradlew.bat --offline :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=dev.localdiary.app.data.repo.BookRepositoryTest,dev.localdiary.app.feature.book.BookUiTest,dev.localdiary.app.feature.TrashFlowTest"
+~~~
+
+- JVM 56/56 通过（T11.1 的 53 项 + `BookRulesTest` 3 项）。`BookRulesTest` 覆盖 1/365 篇接受、0/366 篇拒绝、重复篇目、空/纯空白/超长/含换行书名、非法封面、trim 与封面常量。
+- 全量 instrumentation 104 项（T11.1 的 96 项 + `BookRepositoryTest` 6 项 + `BookUiTest` 2 项）：API 31 104/104 通过（`t13_connected_api31.log`）；API 26 104/104 通过（`t13_connected_api26.log`，结果 XML 为 `tests=104 failures=0 errors=0 skipped=0`）。T13 定向（`BookRepositoryTest`、`BookUiTest`、`TrashFlowTest`）在 API 31 10/10 通过。
+- `--offline` 的 `testDebugUnitTest lintDebug assembleDebug assembleRelease` 通过（`t13_offline_build_final.log`）；Lint 0 错误、8 条既有警告、1 条提示（与 T11.1 相同）。
+- 全量测试后做了不改变运行逻辑的清理：删除因弹窗改为导航而不再使用的 `trash_shelf` 字符串（消除本轮新增的唯一一条 `UnusedResources` 警告）、拆分两条误与既有字符串并到同一行的资源、去除 `TrashFlowTest.kt` 的意外 UTF-8 BOM。清理后重新通过离线 JVM 单测/Lint/Debug/Release 构建，并在 API 31 重跑定向 instrumentation 10/10 通过（`t13_targeted_post_cleanup_api31.log`）；全量 104 项结果取得于该资源清理之前，未在清理后重跑 API 26 全量。
+
+| 场景 | 结果 |
+|---|---|
+| A13、A14 成书与调序 | `BookUiTest.shelfCreatesOrderedBookRenamesAndDeletesWithoutTouchingEntries`：空书架 → 「制作第一本书」→ 书名「山路」、青布封面 → 选择「第一篇」(12-16) 与「第二篇」(12-15) → 下移「第二篇」后生成 → 详情显示第 1 章「第一篇」、第 2 章「第二篇」→ 改名「远行」并确认 → 删除书后回到空书架 → 切回「日记」两篇原文仍在且 `books()` 为空。`BookRepositoryTest.createBookCopiesOrderedSnapshotsTagsAndImagesWithoutTouchingEntries` 校验按选择顺序生成 `ordinal` 0/1 的 `CHAPTER`、`source_id` 与正文快照、收藏清零、标签集合、图片摘要，以及原文正文、收藏与 `revision` 不变。 |
+| A14 来源变化、草稿、回收站与图片缺失 | `createBookRejectsChangedDeletedAndDraftSourcesWithoutWriting`：revision 过期、已入回收站、草稿三类来源均返回 `EntriesChanged` 且不产生书籍；`createBookRejectsMissingImageWhenStoreIsPresent`：注入 `AssetStore` 而原图缺失时返回 `ImageMissing(listOf("e1"))` 且不写入。 |
+| 选篇候选分页与筛选 | `bookCandidatesPaginateInStableOrderAndRespectFiltersAfterCursor`：同日同分钟按 id 稳定分页（a,b → c,d），游标不重不漏；排除已入回收站与草稿；标签筛选、日期范围与游标组合后仍只返回后续匹配项。 |
+| A13 共享图片回收 | `deletingOneCopyKeepsSharedImageAndDeletingLastCopyReclaimsIt`：原文与书章共享同一图片，原文入回收站并永久删除后书章仍可读、原图保留；删除书后 `asset` 行与原图文件被回收。 |
+| 改名、缺失书与删除边界 | `renameAndDeleteBookLeaveSourceEntriesAndSharedImagesIntact`：改名 trim 为「远行」、纯空白书名返回 `InvalidTitle`、未知书返回 `NotFound`；删书后 `book()` 为 null、章节文档已删除、原文与图片仍在；再次删除返回 `NotFound`。 |
+| 详情「收入新书」与回收站「查看相关书籍」 | `BookUiTest.detailIncomeButtonPrefillsPicker`：详情页「收入新书」进入制作页并自动选中当前日记；`TrashFlowTest` 走通确认弹窗「查看相关书籍」→ 正式书架相关书页显示「第 1 章」→ 返回弹窗继续删除。 |
+
+证据日志（工作区忽略目录 `.work/`）：`t13_connected_api31.log`、`t13_connected_api26.log`、`t13_build_lint.log`、`t13_build_lint_final.log`、`t13_offline_build_final.log`、`t13_targeted_post_cleanup_api31.log`。这些路径只作本机复现证据，不随仓库提交。
+
+### 未验证项
+
+- 只验证 API 26/31 模拟器与合成数据，未跑 API 36 或实体机；真实中文输入法输入书名、系统字体缩放与无障碍朗读（上移/下移按钮）未手测。
+- 未做满额规模测试：365 篇成书、长正文、多图、数百本书架列表、数千条候选连续加载的耗时与内存；`createBook` 逐图计算 SHA-256 校验原图在大书上的代价未测。
+- 图片存在性与摘要校验只在注入 `AssetStore` 的仓库测试中覆盖；`BookUiTest` 走内存库、无文件存储路径。
+- 书籍详情「上次读到第 N 章」只实现读取，本轮未构造 `PROGRESS` 锚点断言该文案；T12 已恢复备份中的书在正式书架中打开、核对目录与 BOOKMARK/PROGRESS 锚点的端到端界面复验尚未重做。阅读、翻页、目录跳转与锚点写入归 T14/T16。
+- 改名/删书失败回滚、并发写竞争与 `reclaim` 中途失败未做 T13 故障注入测试；删书时原文已永久删除的「最后副本」警示只验证文案展示与确认流程，未覆盖数据层分支判断（删书本身不区分）。

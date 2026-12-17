@@ -41,6 +41,24 @@ import dev.localdiary.app.domain.model.OpenDraftResult
 import dev.localdiary.app.domain.model.SaveEntryResult
 import dev.localdiary.app.domain.model.TimelineCursor
 import dev.localdiary.app.domain.model.EntryQuery
+import dev.localdiary.app.domain.model.BookCandidate
+import dev.localdiary.app.domain.model.BookChapterSummary
+import dev.localdiary.app.domain.model.BookCreateResult
+import dev.localdiary.app.domain.model.BookCursor
+import dev.localdiary.app.domain.model.BookDetail
+import dev.localdiary.app.domain.model.BookEntryRef
+import dev.localdiary.app.domain.model.BookPickPage
+import dev.localdiary.app.domain.model.BookPickQuery
+import dev.localdiary.app.domain.model.BookProgress
+import dev.localdiary.app.domain.model.BookSpec
+import dev.localdiary.app.domain.model.BookSummary
+import dev.localdiary.app.domain.model.BookUpdateResult
+import dev.localdiary.app.domain.model.BookValidationError
+import dev.localdiary.app.data.db.entity.BookEntity
+import dev.localdiary.app.data.db.dao.BookCandidateRow
+import dev.localdiary.app.data.db.dao.BookChapterRow
+import dev.localdiary.app.data.db.dao.BookSummaryRow
+import dev.localdiary.app.domain.BookRules
 import java.time.YearMonth
 import java.time.LocalDate
 import java.util.UUID
@@ -788,7 +806,205 @@ class RoomDiaryRepository(
         thumb = thumb,
     )
 
+
+    override suspend fun books(): List<BookSummary> =
+        db.bookDao().summaries().map { it.toSummary() }
+
+    override suspend fun book(bookId: String): BookDetail? = db.withTransaction {
+        val row = db.bookDao().summary(bookId) ?: return@withTransaction null
+        val chapters = documents.chapters(bookId).mapNotNull { chapter ->
+            val date = DiaryDates.parseDate(chapter.diaryDate) ?: return@mapNotNull null
+            BookChapterSummary(
+                id = chapter.id,
+                ordinal = chapter.ordinal,
+                sourceId = chapter.sourceId,
+                diaryDate = date,
+                minute = chapter.minute,
+                title = chapter.title,
+                preview = chapter.preview,
+                imageCount = chapter.imageCount,
+            )
+        }
+        val anchor = db.anchorDao().get(bookId, KIND_PROGRESS)
+        BookDetail(
+            summary = row.toSummary(),
+            chapters = chapters,
+            progress = anchor?.let { BookProgress(it.ordinal, it.block, it.offset16) },
+        )
+    }
+
+    override suspend fun bookCandidate(entryId: String): BookCandidate? =
+        documents.bookCandidate(entryId)?.toCandidate()
+
+    override suspend fun bookCandidates(
+        query: BookPickQuery,
+        after: BookCursor?,
+        limit: Int,
+    ): BookPickPage {
+        require(limit in 1..200)
+        if (query.from != null && query.to != null) require(query.from <= query.to)
+        val from = query.from?.let(DiaryDates::formatDate)
+        val to = query.to?.let(DiaryDates::formatDate)
+        val tag = query.tag?.trim()?.takeIf { it.isNotEmpty() }
+        val rows = documents.bookCandidates(
+            fromDate = from,
+            toDate = to,
+            tag = tag,
+            afterDate = after?.diaryDate?.let(DiaryDates::formatDate),
+            afterMinute = after?.minute,
+            afterId = after?.entryId,
+            limit = limit + 1,
+        )
+        val items = rows.take(limit).map { it.toCandidate() }
+        val next = if (rows.size > limit) {
+            items.lastOrNull()?.let { BookCursor(it.diaryDate, it.minute, it.entryId) }
+        } else {
+            null
+        }
+        return BookPickPage(items, next)
+    }
+
+    override suspend fun createBook(spec: BookSpec): BookCreateResult {
+        BookRules.validate(spec)?.let { return BookCreateResult.Invalid(it) }
+        val title = BookRules.normalizeTitle(spec.title)
+        val now = clockProvider.now().toEpochMilli()
+        return try {
+            writeGate.withLock {
+                db.withTransaction {
+                    val changed = mutableListOf<String>()
+                    val missingImages = mutableListOf<String>()
+                    val sourceImages = mutableMapOf<String, Int>()
+                    val sourceTags = mutableMapOf<String, Int>()
+                    for (ref in spec.entries) {
+                        val source = documents.getById(ref.entryId)
+                        if (source == null || source.kind != KIND_ENTRY || source.deletedMs != null ||
+                            source.draftOf != null || source.revision != ref.revision
+                        ) {
+                            changed += ref.entryId
+                            continue
+                        }
+                        val hashes = imageDao.imagesOf(ref.entryId).map { it.sha256 }
+                        sourceImages[ref.entryId] = hashes.size
+                        sourceTags[ref.entryId] = tagDao.tagsOf(ref.entryId).size
+                        if (store != null && hashes.any { hash ->
+                                val asset = db.assetDao().getById(hash)
+                                val file = store.original(hash)
+                                asset == null || !file.isFile || !file.canRead() ||
+                                    file.length() != asset.bytes || file.digest() != hash
+                            }
+                        ) {
+                            missingImages += ref.entryId
+                        }
+                    }
+                    if (changed.isNotEmpty()) {
+                        return@withTransaction BookCreateResult.Invalid(
+                            BookValidationError.EntriesChanged(changed),
+                        )
+                    }
+                    if (missingImages.isNotEmpty()) {
+                        return@withTransaction BookCreateResult.Invalid(
+                            BookValidationError.ImageMissing(missingImages),
+                        )
+                    }
+                    val bookId = idGenerator()
+                    db.bookDao().insert(BookEntity(bookId, title, spec.cover, now))
+                    spec.entries.forEachIndexed { ordinal, ref ->
+                        val chapterId = idGenerator()
+                        val rows = documents.chapter(
+                            chapterId = chapterId,
+                            bookId = bookId,
+                            ordinal = ordinal,
+                            id = ref.entryId,
+                            rev = ref.revision,
+                            now = now,
+                        )
+                        if (rows <= 0L) throw IllegalStateException("book source changed during create")
+                        imageDao.copyImages(chapterId, ref.entryId)
+                        if (imageDao.imagesOf(chapterId).size != sourceImages.getValue(ref.entryId)) {
+                            throw IllegalStateException("book image copy mismatch")
+                        }
+                        tagDao.copyTags(chapterId, ref.entryId)
+                        if (tagDao.tagsOf(chapterId).size != sourceTags.getValue(ref.entryId)) {
+                            throw IllegalStateException("book tag copy mismatch")
+                        }
+                    }
+                    val stored = documents.chapters(bookId)
+                    if (stored.size != spec.entries.size ||
+                        stored.withIndex().any { (index, chapter) -> chapter.ordinal != index } ||
+                        stored.any { it.sourceId == null }
+                    ) {
+                        throw IllegalStateException("book chapter audit failed")
+                    }
+                    BookCreateResult.Success(bookId)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            BookCreateResult.Failure(e)
+        }
+    }
+
+    override suspend fun renameBook(bookId: String, title: String): BookUpdateResult {
+        if (!BookRules.validTitle(title)) {
+            return BookUpdateResult.Invalid(BookValidationError.InvalidTitle)
+        }
+        val normalized = BookRules.normalizeTitle(title)
+        return try {
+            writeGate.withLock {
+                db.withTransaction {
+                    if (db.bookDao().rename(bookId, normalized) == 1) BookUpdateResult.Success
+                    else BookUpdateResult.NotFound
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            BookUpdateResult.Failure(e)
+        }
+    }
+
+    override suspend fun deleteBook(bookId: String): BookUpdateResult = try {
+        writeGate.withLock {
+            val result = db.withTransaction {
+                val hashes = documents.bookHashes(bookId)
+                if (db.bookDao().delete(bookId) == 1) {
+                    BookUpdateResult.Success to hashes
+                } else {
+                    BookUpdateResult.NotFound to emptyList()
+                }
+            }
+            if (result.first == BookUpdateResult.Success) reclaim(result.second)
+            result.first
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        BookUpdateResult.Failure(e)
+    }
+
+    private fun BookSummaryRow.toSummary(): BookSummary = BookSummary(
+        id = id,
+        title = title,
+        cover = cover,
+        createdMs = createdMs,
+        chapterCount = chapterCount,
+        imageCount = imageCount,
+    )
+
+    private fun BookCandidateRow.toCandidate(): BookCandidate = BookCandidate(
+        entryId = id,
+        diaryDate = DiaryDates.parseDate(diaryDate) ?: error("invalid diary_date in book picker"),
+        minute = minute,
+        revision = revision,
+        title = title,
+        preview = preview,
+        imageCount = imageCount,
+        thumb = thumb,
+    )
+
     private companion object {
+        const val KIND_PROGRESS = "PROGRESS"
         const val KIND_ENTRY = "ENTRY"
         const val KIND_DRAFT = "DRAFT"
     }

@@ -268,4 +268,55 @@ interface DocumentDao {
         now: Long,
         rev: Long,
     ): Int
+
+    @Query(
+        """SELECT id, ordinal, source_id AS sourceId, diary_date AS diaryDate, minute, title,
+         substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
+            8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,
+         (SELECT COUNT(*) FROM document_image WHERE document_id=d.id) AS imageCount
+        FROM document d WHERE kind='CHAPTER' AND book_id=:bookId ORDER BY ordinal ASC""",
+    )
+    suspend fun chapters(bookId: String): List<BookChapterRow>
+
+    @Query(
+        """SELECT id, diary_date AS diaryDate, minute, revision, title,
+         substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
+            8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,
+         (SELECT COUNT(*) FROM document_image WHERE document_id=d.id) AS imageCount,
+         (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+        FROM document d
+        WHERE kind='ENTRY' AND deleted_ms IS NULL
+         AND (:fromDate IS NULL OR diary_date>=:fromDate)
+         AND (:toDate IS NULL OR diary_date<=:toDate)
+         AND (:tag IS NULL OR EXISTS(SELECT 1 FROM document_tag WHERE document_id=d.id AND tag=:tag))
+         AND (:afterDate IS NULL OR (diary_date>:afterDate
+          OR (diary_date=:afterDate AND minute>:afterMinute)
+          OR (diary_date=:afterDate AND minute=:afterMinute AND id>:afterId)))
+        ORDER BY diary_date ASC, minute ASC, id ASC LIMIT :limit""",
+    )
+    suspend fun bookCandidates(
+        fromDate: String?,
+        toDate: String?,
+        tag: String?,
+        afterDate: String?,
+        afterMinute: Int?,
+        afterId: String?,
+        limit: Int,
+    ): List<BookCandidateRow>
+
+    @Query(
+        """SELECT id, diary_date AS diaryDate, minute, revision, title,
+         substr(ltrim(body, char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,
+            8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)),1,96) AS preview,
+         (SELECT COUNT(*) FROM document_image WHERE document_id=d.id) AS imageCount,
+         (SELECT sha256 FROM document_image WHERE document_id=d.id AND position=0) AS thumb
+        FROM document d WHERE id=:id AND kind='ENTRY' AND deleted_ms IS NULL AND draft_of IS NULL""",
+    )
+    suspend fun bookCandidate(id: String): BookCandidateRow?
+
+    @Query(
+        """SELECT DISTINCT i.sha256 FROM document_image i JOIN document d ON d.id=i.document_id
+         WHERE d.kind='CHAPTER' AND d.book_id=:bookId""",
+    )
+    suspend fun bookHashes(bookId: String): List<String>
 }

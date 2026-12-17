@@ -70,7 +70,7 @@ class TrashFlowTest {
         waitFor(hasText("山路"))
         tap("查看相关书籍")
         waitFor(hasText("第 1 章"))
-        tap("返回")
+        icon("返回")
         tap("继续删除")
         waitFor(hasText("确认永久删除"))
         tap(context.getString(android.R.string.cancel))
